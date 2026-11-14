@@ -6,6 +6,7 @@ import { persist } from "zustand/middleware";
 import { nanoid } from "nanoid";
 
 export type ApiCallFormat = "openai" | "gemini";
+export type BuiltinSource = "gpt" | "codex" | "adobe";
 
 export type ModelChannel = {
     id: string;
@@ -15,9 +16,13 @@ export type ModelChannel = {
     apiFormat: ApiCallFormat;
     models: string[];
     modelScripts?: Record<string, string>;
+    imagePreviewEnabled?: boolean;
+    imageModerationEnabled?: boolean;
+    builtinSource?: BuiltinSource;
 };
 
 export type AiConfig = {
+    builtinSource?: BuiltinSource;
     channelMode: "remote" | "local";
     baseUrl: string;
     apiKey: string;
@@ -44,9 +49,12 @@ export type AiConfig = {
     audioModels: string[];
     quality: string;
     size: string;
+    imageResolution: string;
     background: string;
     count: string;
     canvasImageCount: string;
+    textCount: string;
+    nodeRegenerateBehavior: "new" | "overwrite";
     imageRetryCount: string;
     imageSuccessSoundEnabled: string;
     imageSuccessSoundUrl: string;
@@ -67,6 +75,22 @@ export type ModelCapability = "image" | "video" | "text" | "audio";
 const CHANNEL_MODEL_SEPARATOR = "::";
 const OPENAI_BASE_URL = "https://api.openai.com";
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
+export const OPENAI_CHANNEL: ModelChannel = {
+    id: "openai-official",
+    name: "OpenAI 官方",
+    baseUrl: OPENAI_BASE_URL,
+    apiKey: "",
+    apiFormat: "openai",
+    models: ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2"],
+    imagePreviewEnabled: true,
+    imageModerationEnabled: true,
+};
+
+export const BUILTIN_CHANNELS: ModelChannel[] = [
+    { id: "builtin-gpt", name: "内置 GPT", builtinSource: "gpt", baseUrl: "/api/internal", apiKey: "", apiFormat: "openai", models: [] },
+    { id: "builtin-codex", name: "内置 Codex", builtinSource: "codex", baseUrl: "/api/internal", apiKey: "", apiFormat: "openai", models: [] },
+    { id: "builtin-adobe", name: "内置 Adobe", builtinSource: "adobe", baseUrl: "/api/internal", apiKey: "", apiFormat: "openai", models: [] },
+];
 
 export const defaultConfig: AiConfig = {
     channelMode: "local",
@@ -82,6 +106,7 @@ export const defaultConfig: AiConfig = {
             apiFormat: "openai",
             models: ["gpt-image-2", "grok-imagine-video", "gpt-5.5", "gpt-4o-mini-tts"],
         },
+        OPENAI_CHANNEL,
     ],
     model: "default::gpt-image-2",
     imageModel: "default::gpt-image-2",
@@ -97,16 +122,19 @@ export const defaultConfig: AiConfig = {
     videoGenerateAudio: "true",
     videoWatermark: "false",
     systemPrompt: "",
-    models: ["default::gpt-image-2", "default::grok-imagine-video", "default::gpt-5.5", "default::gpt-4o-mini-tts"],
-    imageModels: ["default::gpt-image-2"],
+    models: ["default::gpt-image-2", "default::grok-imagine-video", "default::gpt-5.5", "default::gpt-4o-mini-tts", ...modelOptionsFromChannels([OPENAI_CHANNEL])],
+    imageModels: ["default::gpt-image-2", ...modelOptionsFromChannels([OPENAI_CHANNEL])],
     videoModels: ["default::grok-imagine-video"],
     textModels: ["default::gpt-5.5"],
     audioModels: ["default::gpt-4o-mini-tts"],
     quality: "auto",
     size: "auto",
+    imageResolution: "1k",
     background: "",
     count: "1",
     canvasImageCount: "3",
+    textCount: "1",
+    nodeRegenerateBehavior: "new",
     imageRetryCount: "",
     imageSuccessSoundEnabled: "true",
     imageSuccessSoundUrl: "",
@@ -129,6 +157,7 @@ type ConfigStore = {
     shouldPromptContinue: boolean;
     updateConfig: <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
     updateConfigPatch: (patch: Partial<AiConfig>) => void;
+    importChannelCredentials: (baseUrl: string | null, apiKey: string | null) => void;
     updateWebdavConfig: <K extends keyof WebdavSyncConfig>(key: K, value: WebdavSyncConfig[K]) => void;
     isAiConfigReady: (config: AiConfig, model: string) => boolean;
     openConfigDialog: (shouldPromptContinue?: boolean) => void;
@@ -178,7 +207,7 @@ function modelListKey(capability: ModelCapability) {
 
 function isAiConfigReady(config: AiConfig, model: string) {
     const channel = resolveModelChannel(config, model);
-    return Boolean(model.trim() && channel.baseUrl.trim() && channel.apiKey.trim());
+    return Boolean(channel && (channel.builtinSource ? channel.models.includes(modelOptionName(model)) : channel.baseUrl.trim() && channel.apiKey.trim()));
 }
 
 export const useConfigStore = create<ConfigStore>()(
@@ -194,6 +223,7 @@ export const useConfigStore = create<ConfigStore>()(
                         ...state.config,
                         [key]: value,
                     };
+                    if (key === "channels") config.channels = normalizeChannels(config);
                     return { config };
                 }),
             updateConfigPatch: (patch) =>
@@ -202,8 +232,10 @@ export const useConfigStore = create<ConfigStore>()(
                         ...state.config,
                         ...patch,
                     };
+                    if (patch.channels) config.channels = normalizeChannels(config);
                     return { config };
                 }),
+            importChannelCredentials: (baseUrl, apiKey) => set((state) => ({ config: upsertChannelCredentials(state.config, baseUrl, apiKey) })),
             updateWebdavConfig: (key, value) =>
                 set((state) => ({
                     webdav: {
@@ -298,15 +330,19 @@ export function useEffectiveConfig() {
 }
 
 export function createModelChannel(channel?: Partial<ModelChannel>): ModelChannel {
-    const apiFormat = normalizeApiFormat(channel?.apiFormat);
+    const builtinSource = BUILTIN_CHANNELS.find((item) => item.id === channel?.id)?.builtinSource;
+    if (builtinSource) return { ...channel, ...BUILTIN_CHANNELS.find((item) => item.id === channel?.id)!, models: uniqueRawModels(channel?.models || []) };
+    const official = channel?.id === OPENAI_CHANNEL.id;
+    const apiFormat = official ? OPENAI_CHANNEL.apiFormat : normalizeApiFormat(channel?.apiFormat);
     return {
         id: channel?.id?.trim() || nanoid(),
-        name: channel?.name?.trim() || "新渠道",
-        baseUrl: channel?.baseUrl?.trim() || defaultBaseUrlForApiFormat(apiFormat),
+        name: official ? OPENAI_CHANNEL.name : channel?.name?.trim() || "新渠道",
+        baseUrl: official ? OPENAI_CHANNEL.baseUrl : channel?.baseUrl?.trim() || defaultBaseUrlForApiFormat(apiFormat),
         apiKey: channel?.apiKey || "",
         apiFormat,
         models: uniqueRawModels(channel?.models || []),
         modelScripts: normalizeModelScripts(channel?.modelScripts),
+        ...(official ? { imagePreviewEnabled: channel?.imagePreviewEnabled ?? true, imageModerationEnabled: channel?.imageModerationEnabled ?? true } : {}),
     };
 }
 
@@ -344,8 +380,7 @@ export function normalizeModelOptionValue(value: string | undefined, channels: M
     if (!model) return "";
     const decoded = decodeChannelModel(model);
     if (decoded) {
-        const channel = channels.find((item) => item.id === decoded.channelId);
-        return channel && channel.models.includes(decoded.model) ? model : "";
+        return model;
     }
     const channel = channels.find((item) => item.models.includes(model)) || channels[0];
     return channel && channel.models.includes(model) ? encodeChannelModel(channel.id, model) : model;
@@ -355,22 +390,54 @@ export function resolveModelChannel(config: AiConfig, value: string) {
     const decoded = decodeChannelModel(value);
     const model = decoded?.model || value;
     const matched = decoded ? config.channels.find((channel) => channel.id === decoded.channelId) : config.channels.find((channel) => channel.models.includes(model));
-    return matched || config.channels[0] || createModelChannel({ id: "default", name: "默认渠道", baseUrl: config.baseUrl, apiKey: config.apiKey, apiFormat: config.apiFormat, models: config.models.map(modelOptionName) });
+    return matched && (matched.builtinSource || matched.models.includes(model)) ? matched : undefined;
 }
 
 export function resolveModelRequestConfig(config: AiConfig, value: string) {
     const channel = resolveModelChannel(config, value);
+    if (!channel) throw new Error("所选模型或渠道已不可用，请重新选择模型");
     return {
         ...config,
+        channels: [channel],
         model: modelOptionName(value || config.model),
         baseUrl: channel.baseUrl,
         apiKey: channel.apiKey,
         apiFormat: channel.apiFormat,
+        builtinSource: channel.builtinSource,
     };
 }
 
 export function resolveModelScript(config: AiConfig, value: string) {
-    return resolveModelChannel(config, value).modelScripts?.[modelOptionName(value)]?.trim() || "";
+    if (resolveModelChannel(config, value)?.builtinSource) return "";
+    return resolveModelChannel(config, value)?.modelScripts?.[modelOptionName(value)]?.trim() || "";
+}
+
+export function resolveModelForCapability(config: AiConfig, value: string | undefined, capability: ModelCapability) {
+    if (value) {
+        const assigned = (["image", "video", "text", "audio"] as const).some((kind) => config[modelListKey(kind)].includes(value));
+        if (!resolveModelChannel(config, value) || !assigned || config[modelListKey(capability)].includes(value)) return value;
+    }
+    const key = `${capability}Model` as const;
+    return config[key];
+}
+
+export function upsertChannelCredentials(config: AiConfig, baseUrl: string | null, apiKey: string | null): AiConfig {
+    if (!baseUrl?.trim()) throw new Error("导入渠道时必须提供 Base URL");
+    const normalizeUrl = (value: string) => {
+        const url = new URL(value.trim());
+        if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("Base URL 必须是有效的 HTTP 或 HTTPS 地址");
+        return url.toString().replace(/\/+$/, "").replace(/\/v1$/i, "");
+    };
+    let normalized: string;
+    try { normalized = normalizeUrl(baseUrl); } catch { throw new Error("Base URL 必须是有效的 HTTP 或 HTTPS 地址"); }
+    const matches = (channel: ModelChannel) => {
+        try { return normalizeUrl(channel.baseUrl) === normalized; } catch { return false; }
+    };
+    const existing = config.channels.find((channel) => channel.id === OPENAI_CHANNEL.id && matches(channel)) || config.channels.find(matches);
+    const channels = existing
+        ? config.channels.map((channel) => channel.id === existing.id ? { ...channel, ...(apiKey?.trim() ? { apiKey: apiKey.trim() } : {}) } : channel)
+        : [...config.channels, createModelChannel({ name: new URL(normalized).hostname, baseUrl: normalized, apiKey: apiKey?.trim() || "" })];
+    return normalizeAiConfig({ ...config, channels });
 }
 
 function normalizeChannels(config: AiConfig) {
@@ -402,8 +469,12 @@ function normalizeChannels(config: AiConfig) {
             }),
         );
     }
+    if (!channels.some((channel) => channel.id === OPENAI_CHANNEL.id)) channels.push(createModelChannel(OPENAI_CHANNEL));
+    for (const builtin of BUILTIN_CHANNELS) if (!channels.some((channel) => channel.id === builtin.id)) channels.push(createModelChannel(builtin));
     return channels.map((channel) => ({ ...channel, models: uniqueRawModels(channel.models) }));
 }
+
+
 
 function mergeChannels(localChannels: ModelChannel[], serverChannels: ModelChannel[]) {
     const channels = new Map<string, ModelChannel>();

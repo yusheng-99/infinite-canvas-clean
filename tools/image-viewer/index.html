@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>本地图片 · Infinite Canvas</title>
+  <style>
+    :root { color-scheme:light; --bg:#f5f7fb; --surface:#fff; --ink:#172033; --muted:#68738a; --line:#dce2ec; --accent:#4c63d2; --hover:#eef1fc; --checker:#e8ecf3; font:14px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif; color:var(--ink); background:var(--bg); }
+    @media(prefers-color-scheme:dark) { :root { color-scheme:dark; --bg:#0d1119; --surface:#151b26; --ink:#f3f6fb; --muted:#99a6bb; --line:#2b3445; --accent:#8ea3f2; --hover:#273350; --checker:#1b2331; } }
+    * { box-sizing:border-box; } body { margin:0; } button,input,select,a { -webkit-tap-highlight-color:transparent; } button,input,select { font:inherit; }
+    button,.action { color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:9px; padding:9px 15px; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; justify-content:center; gap:8px; white-space:nowrap; }
+    button:hover,.action:hover { background:var(--hover); } button:disabled { opacity:.4; cursor:default; } :focus-visible { outline:3px solid var(--accent); outline-offset:3px; } svg { width:18px; height:18px; flex-shrink:0; }
+    main { max-width:1680px; margin:auto; padding:36px 40px 24px; } .eyebrow { color:var(--muted); letter-spacing:.14em; font-size:11px; font-weight:600; } .heading { display:flex; align-items:center; justify-content:space-between; gap:24px; } h1 { font-size:34px; line-height:1.2; letter-spacing:-.04em; margin:12px 0 10px; font-weight:650; } h1 span { color:var(--accent); } .subtitle { margin:0; color:var(--muted); }
+    .brand { display:flex; align-items:center; gap:10px; } .mark { width:21px; height:21px; display:grid; grid-template-columns:1fr 1fr; gap:3px; transform:rotate(-8deg); } .mark i { background:var(--accent); border-radius:2px; } .mark i:last-child { opacity:.35; }
+    .toolbar { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin:28px 0 18px; } .search { position:relative; flex:1; max-width:420px; min-width:180px; } .search svg { position:absolute; left:13px; top:13px; color:var(--muted); } input,select { color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:9px; height:44px; padding:0 12px; } input { width:100%; padding-left:40px; } .summary { margin-left:auto; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+    .gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(205px,1fr)); gap:23px 18px; } .card { display:block; width:100%; padding:0; text-align:left; border:0; background:transparent; border-radius:9px; overflow:hidden; } .card:hover { background:transparent; } .picture { aspect-ratio:4/3; display:flex; align-items:center; justify-content:center; background-color:var(--surface); background-image:conic-gradient(var(--checker) 25%,transparent 0 50%,var(--checker) 0 75%,transparent 0); background-size:16px 16px; border:1px solid var(--line); border-radius:9px; overflow:hidden; } .picture img { width:100%; height:100%; object-fit:contain; transition:transform .18s; } .card:hover .picture img { transform:scale(1.035); } .caption { display:flex; gap:10px; justify-content:space-between; padding:9px 2px 0; } .filename { font:12px/1.6 Consolas,"SFMono-Regular",monospace; overflow:hidden; text-overflow:ellipsis; } .dimensions { color:var(--muted); font-size:11px; white-space:nowrap; } .failed { color:var(--muted); font-size:12px; }
+    .status { text-align:center; color:var(--muted); padding:90px 20px; } .pagination { display:flex; align-items:center; justify-content:center; gap:20px; padding:34px 0 20px; } #pageLabel { font-size:13px; color:var(--muted); font-variant-numeric:tabular-nums; } footer { margin-top:8px; border-top:1px solid var(--line); padding-top:16px; color:var(--muted); font-size:12px; display:flex; flex-wrap:wrap; gap:12px; justify-content:space-between; } details { max-width:100%; } summary { cursor:pointer; } #source { display:block; margin-top:8px; overflow-wrap:anywhere; font-size:11px; }
+    dialog { width:min(1400px,96vw); height:92dvh; max-width:96vw; max-height:96dvh; padding:0; border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--ink); } dialog::backdrop { background:rgb(8 12 22 / .78); } .lightbox { height:100%; display:flex; flex-direction:column; } .lightbox-head { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:14px 18px; border-bottom:1px solid var(--line); } .lightbox-title { min-width:0; } #imageTitle { margin:0; font:14px/1.5 Consolas,monospace; } #imageMeta { font-size:12px; color:var(--muted); } .actions { display:flex; gap:8px; } .icon-button { width:40px; height:40px; padding:8px; } .stage { position:relative; flex:1; min-height:0; display:flex; align-items:center; justify-content:center; padding:16px 64px; background:var(--bg); } #fullImage { width:100%; height:100%; object-fit:contain; } .arrow { position:absolute; top:calc(50% - 22px); width:42px; height:44px; padding:0; font-size:24px; } #imagePrev { left:12px; } #imageNext { right:12px; } #imageError { position:absolute; padding:16px; background:var(--surface); border-radius:8px; max-width:75%; } .lightbox-foot { padding:10px 18px; display:flex; justify-content:space-between; color:var(--muted); font-size:12px; }
+    [hidden] { display:none !important; } @media(prefers-reduced-motion:reduce) { .picture img { transition:none; } }
+    @media(max-width:650px) { main { padding:24px 16px; } h1 { font-size:28px; } .heading { gap:12px; } .heading button { padding:9px 11px; } .gallery { grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px 12px; } .summary { width:100%; margin:0; } .caption { display:block; } .dimensions { display:block; } .lightbox-head { flex-wrap:wrap; padding:12px; } .actions { margin-left:auto; } .actions .action { padding:8px 10px; } .stage { padding:8px 42px; } .arrow { width:32px; } #imagePrev { left:4px; } #imageNext { right:4px; } .lightbox-foot .hint { display:none; } }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="eyebrow">INFINITE CANVAS / LOCAL LIBRARY</span></div>
+    <div class="heading">
+      <div><h1>让图片，<span>一目了然。</span></h1><p class="subtitle">本地图片浏览 · 保留原始比例，随时查看与下载。</p></div>
+      <button id="refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 3M4 15l2 3a7 7 0 0 0 12-1"/></svg><span>刷新目录</span></button>
+    </div>
+    <div class="toolbar">
+      <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" type="search" placeholder="搜索文件编号、格式或尺寸…" aria-label="搜索图片"></label>
+      <select id="sort" aria-label="图片排序"><option value="newest">最近保存</option><option value="oldest">最早保存</option><option value="largest">文件从大到小</option></select>
+      <span class="summary" id="summary" role="status">正在读取图片目录…</span>
+    </div>
+    <div id="status" class="status" role="status">首次读取需要片刻，正在识别本地图片…</div>
+    <div id="gallery" class="gallery" aria-label="图片列表" aria-busy="true"></div>
+    <nav class="pagination" id="pagination" aria-label="图片分页" hidden><button id="previous">← 上一页</button><span id="pageLabel"></span><button id="next">下一页 →</button></nav>
+    <footer><details><summary>查看原始目录</summary><code id="source"></code></details><span id="footnote">只读浏览 · 原始文件保留在浏览器目录中</span></footer>
+  </main>
+  <dialog id="viewer" aria-labelledby="imageTitle">
+    <div class="lightbox">
+      <div class="lightbox-head"><div class="lightbox-title"><h2 id="imageTitle"></h2><div id="imageMeta"></div></div><div class="actions"><a id="original" class="action" target="_blank" rel="noopener">打开原图 ↗</a><a id="download" class="action">下载原图 ↓</a><button id="close" class="icon-button" aria-label="关闭大图" autofocus>✕</button></div></div>
+      <div class="stage"><img id="fullImage" alt=""><div id="imageError" role="alert" hidden>图片暂时无法读取，请关闭预览并刷新目录。</div><button id="imagePrev" class="arrow" aria-label="上一张图片">‹</button><button id="imageNext" class="arrow" aria-label="下一张图片">›</button></div>
+      <div class="lightbox-foot"><span id="imagePosition"></span><span class="hint">← → 切换图片 · Esc 关闭 · 下载保留原始画质</span></div>
+    </div>
+  </dialog>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const pageSize = 60;
+    const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle:"medium", timeStyle:"short" });
+    let images = [], filtered = [], page = 0, selected = 0, loaded = false;
+    const bytes = (value) => value < 1048576 ? `${(value / 1024).toFixed(0)} KB` : `${(value / 1048576).toFixed(1)} MB`;
+    const imageUrl = (route, item) => `/${route}?${new URLSearchParams({ id:item.id, v:String(item.modified) })}`;
+
+    function render() {
+      const term = $("search").value.trim().toLowerCase();
+      filtered = images.filter((item) => `${item.id} ${item.name} ${item.format} ${item.width}x${item.height}`.toLowerCase().includes(term));
+      const sort = $("sort").value;
+      filtered.sort((a,b) => sort === "largest" ? b.bytes-a.bytes : sort === "oldest" ? a.modified-b.modified : b.modified-a.modified);
+      const pages = Math.max(1, Math.ceil(filtered.length/pageSize));
+      page = Math.min(page, pages-1);
+      const start = page * pageSize;
+      $("summary").textContent = `${filtered.length.toLocaleString()} 张图片${term ? ` / 共 ${images.length.toLocaleString()} 张` : ""} · 每页 ${pageSize} 张`;
+      $("status").hidden = filtered.length > 0;
+      $("status").textContent = images.length ? "没有找到匹配的图片，试试其他编号或清空搜索。" : "目录中暂时没有可读取的图片。保存图片后，点击“刷新目录”。";
+      const fragment = document.createDocumentFragment();
+      filtered.slice(start,start+pageSize).forEach((item, index) => {
+        const card = document.createElement("button");
+        card.className = "card";
+        card.dataset.index = start + index;
+        card.setAttribute("aria-label", `查看 ${item.name}，${item.width} × ${item.height}`);
+        const picture = document.createElement("div");
+        picture.className = "picture";
+        const image = document.createElement("img");
+        image.alt = item.name;
+        image.loading = "lazy";
+        image.decoding = "async";
+        image.width = item.width;
+        image.height = item.height;
+        image.src = imageUrl("thumbnail", item);
+        image.onerror = () => { picture.textContent = "图片不可用 · 请刷新"; picture.classList.add("failed"); };
+        picture.append(image);
+        const caption = document.createElement("div");
+        caption.className = "caption";
+        const name = document.createElement("span");
+        name.className = "filename";
+        name.textContent = item.name;
+        const size = document.createElement("span");
+        size.className = "dimensions";
+        size.textContent = `${item.width} × ${item.height}`;
+        caption.append(name,size);
+        card.append(picture,caption);
+        fragment.append(card);
+      });
+      $("gallery").replaceChildren(fragment);
+      $("pagination").hidden = filtered.length === 0;
+      $("pageLabel").textContent = `${page+1} / ${pages}`;
+      $("previous").disabled = page === 0;
+      $("next").disabled = page >= pages-1;
+    }
+
+    async function load(refresh = false) {
+      $("refresh").disabled = true;
+      $("gallery").setAttribute("aria-busy", "true");
+      $("summary").textContent = "正在读取目录…";
+      try {
+        const response = await fetch(`/api/images${refresh ? "?refresh=1" : ""}`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "目录读取失败，请重试。");
+        images = data.images;
+        loaded = true;
+        $("source").textContent = data.source;
+        $("footnote").textContent = `只读浏览 · 已跳过 ${data.skipped} 个非图片或无法读取的文件`;
+        render();
+      } catch (error) {
+        $("summary").textContent = "读取失败，可点击刷新重试";
+        $("status").hidden = false;
+        $("status").textContent = error.message;
+      } finally {
+        $("refresh").disabled = false;
+        $("gallery").setAttribute("aria-busy", "false");
+      }
+    }
+
+    function showImage(index) {
+      const item = filtered[index];
+      if (!item) return;
+      selected = index;
+      $("imageTitle").textContent = item.name;
+      $("imageMeta").textContent = `${item.width} × ${item.height} · ${bytes(item.bytes)} · ${dateFormat.format(item.modified)}`;
+      $("fullImage").alt = item.name;
+      $("imageError").hidden = true;
+      $("fullImage").src = imageUrl("preview",item);
+      $("original").href = imageUrl("original",item);
+      $("download").href = `${imageUrl("original",item)}&download=1`;
+      $("download").download = item.name;
+      $("imagePosition").textContent = `${index+1} / ${filtered.length}`;
+      $("imagePrev").disabled = index === 0;
+      $("imageNext").disabled = index === filtered.length-1;
+      if (!$("viewer").open) $("viewer").showModal();
+    }
+
+    $("refresh").onclick = () => load(true);
+    $("search").oninput = $("sort").onchange = () => { page = 0; if (loaded) render(); };
+    $("previous").onclick = () => { page--; render(); window.scrollTo(0,0); };
+    $("next").onclick = () => { page++; render(); window.scrollTo(0,0); };
+    $("gallery").onclick = (event) => { const card = event.target.closest(".card"); if (card) showImage(Number(card.dataset.index)); };
+    $("close").onclick = () => $("viewer").close();
+    $("viewer").onclick = (event) => { if (event.target === $("viewer")) $("viewer").close(); };
+    $("viewer").addEventListener("close", () => $("fullImage").removeAttribute("src"));
+    $("viewer").onkeydown = (event) => {
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); showImage(selected + (event.key === "ArrowLeft" ? -1 : 1)); }
+    };
+    $("fullImage").onerror = () => { if ($("viewer").open) $("imageError").hidden = false; };
+    $("imagePrev").onclick = () => showImage(selected-1);
+    $("imageNext").onclick = () => showImage(selected+1);
+    load();
+  </script>
+</body>
+</html>

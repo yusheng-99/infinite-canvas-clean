@@ -16,7 +16,7 @@ import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { boolConfig, isSeedanceVideoConfig, normalizeSeedanceRatio, seedanceReferenceLabel, seedanceVideoReferenceError, seedanceVideoReferenceHint, SEEDANCE_REFERENCE_LIMITS } from "@/lib/seedance-video";
 import { deleteStoredMedia, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
-import { createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
+import { resumeBuiltinVideo, createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { modelOptionLabel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -73,6 +73,7 @@ export default function VideoPage() {
     const { message } = App.useApp();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const dragDepthRef = useRef(0);
+    const currentTaskLogRef = useRef<GenerationLog | null>(null);
     const activeLogIdsRef = useRef<Set<string>>(new Set());
     const config = useConfigStore((state) => state.config);
     const effectiveConfig = useEffectiveConfig();
@@ -197,16 +198,25 @@ export default function VideoPage() {
         const batchStartedAt = performance.now();
         setStartedAt(batchStartedAt);
         const log = buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, videoReferences: snapshot.videoReferences, audioReferences: snapshot.audioReferences, durationMs: 0, status: "生成中" });
+        currentTaskLogRef.current = null;
         await saveLog(log);
+        let submittedTask: VideoGenerationTask | undefined;
         try {
-            const task = await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references, snapshot.videoReferences, snapshot.audioReferences);
+            const task = await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references, snapshot.videoReferences, snapshot.audioReferences, { onTask: async (task) => {
+                submittedTask = task;
+                currentTaskLogRef.current = { ...log, task };
+                await saveLog({ ...log, task }, false);
+            } });
             const taskLog = { ...log, task };
+            currentTaskLogRef.current = taskLog;
             await saveLog(taskLog);
             void pollGenerationLog(taskLog, snapshot.config);
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "生成失败";
             setResults([{ id: nanoid(), status: "failed", error: errorMessage }]);
-            await saveLog({ ...log, status: "失败", durationMs: performance.now() - batchStartedAt, error: errorMessage });
+            const failedLog: GenerationLog = { ...log, task: error instanceof Error && error.cause === "video_task_failed" ? undefined : submittedTask, status: "失败", durationMs: performance.now() - batchStartedAt, error: errorMessage };
+            currentTaskLogRef.current = failedLog;
+            await saveLog(failedLog);
             message.error(errorMessage);
             setRunning(false);
         }
@@ -232,7 +242,9 @@ export default function VideoPage() {
     };
 
     const retryResult = () => {
-        void generate();
+        const log = previewLog?.task ? previewLog : currentTaskLogRef.current;
+        if (log?.task) void pollGenerationLog(log);
+        else void generate();
     };
 
     const downloadVideo = (video: GeneratedVideo) => {
@@ -281,7 +293,7 @@ export default function VideoPage() {
             .filter((log) => selectedLogIds.includes(log.id))
             .map((log) => log.video?.storageKey)
             .filter((key): key is string => Boolean(key));
-        void Promise.all([deleteStoredMedia(mediaKeys), ...selectedLogIds.map((id) => logStore.removeItem(id))]).then(refreshLogs);
+        void Promise.all([deleteStoredMedia(mediaKeys), ...selectedLogIds.map((id) => logStore.removeItem(id))]).then(() => refreshLogs());
         if (previewLog && selectedLogIds.includes(previewLog.id)) {
             setPreviewLog(null);
             setResults([]);
@@ -290,15 +302,15 @@ export default function VideoPage() {
         setDeleteConfirmOpen(false);
     };
 
-    const saveLog = async (log: GenerationLog) => {
+    const saveLog = async (log: GenerationLog, resume = true) => {
         await logStore.setItem(log.id, serializeLog(log));
-        await refreshLogs();
+        await refreshLogs(resume);
     };
 
-    const refreshLogs = async () => {
+    const refreshLogs = async (resume = true) => {
         const nextLogs = await readStoredLogs();
         setLogs(nextLogs);
-        resumePendingLogs(nextLogs);
+        if (resume) resumePendingLogs(nextLogs);
         return nextLogs;
     };
 
@@ -316,6 +328,7 @@ export default function VideoPage() {
         setResults((value) => (value.length ? value : [{ id: log.id, status: "pending" }]));
         const taskConfig = buildVideoConfig({ ...effectiveConfig, ...log.config }, log.task.model || log.model);
         try {
+            await resumeBuiltinVideo(log.task);
             const maxAttempts = log.task.provider === "seedance" ? 120 : 240;
             for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
                 const state = await pollVideoGenerationTask(configOverride || taskConfig, log.task);
@@ -336,14 +349,16 @@ export default function VideoPage() {
                     message.success("视频已生成");
                     return;
                 }
-                if (state.status === "failed") throw new Error(state.error);
+                if (state.status === "failed") throw new Error(state.error, { cause: "video_task_failed" });
                 if (attempt === maxAttempts - 1) throw new Error("视频生成超时，请稍后重试");
                 await delay(log.task.provider === "seedance" ? 5000 : 2500);
             }
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "生成失败";
             setResults([{ id: log.id, status: "failed", error: errorMessage }]);
-            await saveLog({ ...log, status: "失败", durationMs: Date.now() - log.createdAt, error: errorMessage });
+            const failedLog: GenerationLog = { ...log, status: "失败", task: error instanceof Error && error.cause === "video_task_failed" ? undefined : log.task, durationMs: Date.now() - log.createdAt, error: errorMessage };
+            currentTaskLogRef.current = failedLog;
+            await saveLog(failedLog);
             message.error(errorMessage);
         } finally {
             activeLogIdsRef.current.delete(log.id);

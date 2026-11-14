@@ -11,8 +11,11 @@ export type CanvasResourceReference = {
     label: string;
     title: string;
     previewUrl?: string;
+    storageKey?: string;
     text?: string;
     active: boolean;
+    sourceNodeId?: string;
+    targetNodeId?: string;
 };
 
 export function buildNodeMentionReferences(node: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
@@ -37,16 +40,39 @@ export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNodeData
 }
 
 function getContextResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    return connections
+    return [...new Map(connections
         .filter((connection) => connection.toNodeId === nodeId)
         .map((connection) => nodes.find((node) => node.id === connection.fromNodeId))
-        .filter((node): node is CanvasNodeData => Boolean(node && isResourceNode(node)));
+        .flatMap((node) => node ? expandResourceNode(node, nodes) : [])
+        .filter((node) => node.id !== nodeId)
+        .map((node) => [node.id, node] as const)).values()];
+}
+
+export function expandResourceNode(node: CanvasNodeData, nodes: CanvasNodeData[]) {
+    return (node.type === CanvasNodeType.Group ? nodes.filter((child) => child.metadata?.groupId === node.id) : [node]).filter(isResourceNode);
+}
+
+export function buildConnectedReferences(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const targetNodeId = referenceInputNodeId(nodeId, nodes, connections);
+    const sources = connections.filter((connection) => connection.toNodeId === targetNodeId);
+    const inputs = sources.flatMap((connection) => {
+        const source = nodes.find((node) => node.id === connection.fromNodeId);
+        return source ? expandResourceNode(source, nodes).filter((node) => node.id !== nodeId).map((node) => ({ node, sourceNodeId: source.id })) : [];
+    });
+    const labels = labelResourceNodes([...new Map(inputs.map(({ node }) => [node.id, node])).values()], true);
+    return inputs.flatMap(({ node, sourceNodeId }) => {
+        const reference = labels.find((item) => item.nodeId === node.id);
+        return reference ? [{ ...reference, id: `${sourceNodeId}:${node.id}`, sourceNodeId, targetNodeId }] : [];
+    });
+}
+
+export function referenceInputNodeId(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    return connections.find((connection) => connection.fromNodeId === nodeId && nodes.find((node) => node.id === connection.toNodeId)?.type === CanvasNodeType.Config)?.toNodeId || nodeId;
 }
 
 function getConnectedConfigResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    const configConnection = connections.find((connection) => connection.fromNodeId === nodeId && nodes.find((node) => node.id === connection.toNodeId)?.type === CanvasNodeType.Config);
-    if (!configConnection) return [];
-    return getContextResourceNodes(configConnection.toNodeId, nodes, connections).filter((node) => node.id !== nodeId);
+    const targetId = referenceInputNodeId(nodeId, nodes, connections);
+    return targetId === nodeId ? [] : getContextResourceNodes(targetId, nodes, connections).filter((node) => node.id !== nodeId);
 }
 
 function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
@@ -64,6 +90,7 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
                 label,
                 title: node.title || label,
                 previewUrl: node.metadata?.content,
+                storageKey: node.metadata?.storageKey,
                 text: node.type === CanvasNodeType.Text ? node.metadata?.content || node.metadata?.prompt : undefined,
                 active,
             },

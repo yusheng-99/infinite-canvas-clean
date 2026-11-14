@@ -1,28 +1,10 @@
 ---
-title: Render 部署
-description: 使用 Render 部署无限画布
+title: 托管平台说明
+description: 内置后端的持久化和部署要求
 ---
 
-# Render 部署
+# 托管平台说明
 
-点击下面链接即可部署到 Render：
+旧版 Render 单容器配置只提供静态页面，不能运行本版本的内置账号池，已移除该配置。完整功能请使用 [Docker Compose](./docker)。
 
-[部署到 Render](https://render.com/deploy?repo=https://github.com/yusheng-99/infinite-canvas-clean)
-
-## 部署步骤
-
-1. 点击 `Deploy to Render`。
-2. 登录 Render，并按页面提示连接 GitHub。
-3. 确认部署。
-
-部署完成后，打开 Render 分配的 `.onrender.com` 域名即可访问。
-
-## 免费版说明
-
-默认使用 Render 免费 Web Service：
-
-- 空闲约 15 分钟后会休眠，下次访问会自动唤醒。
-- 当前主应用数据默认保存在浏览器本地；第三方提示词缓存会随 Render 实例重启而清空，下次访问会重新拉取。
-- 适合体验和演示，不适合长期保存正式数据。
-
-长期使用建议优先部署到 Vercel，或自行配置 WebDAV 同步浏览器本地数据。
+如自行部署到其他平台，需要同时运行画布、Python 后端和所用的辅助组件，并将 `data/backend/` 放在持久化存储中。纯静态托管只支持浏览器直连外部 API 渠道，不包含内置后端。更换访问地址前，请先备份浏览器里的画布和素材。

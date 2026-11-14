@@ -3,8 +3,8 @@ export type IndexedDbDatabaseUsage = { name: string; version: number; bytes: num
 export type LocalStorageUsage = { usage: number; quota: number; contentBytes: number; databases: IndexedDbDatabaseUsage[] };
 
 export async function readLocalStorageUsage(): Promise<LocalStorageUsage> {
-    if (!navigator.storage?.estimate || !window.indexedDB) throw new Error("当前浏览器不支持读取本地存储占用");
-    const [estimate, database] = await Promise.all([navigator.storage.estimate(), readDatabaseUsage("infinite-canvas")]);
+    if (!window.indexedDB) throw new Error("当前浏览器不支持读取本地存储占用");
+    const [estimate, database] = await Promise.all([navigator.storage?.estimate?.().catch((): StorageEstimate => ({})) ?? Promise.resolve<StorageEstimate>({}), readDatabaseUsage("infinite-canvas")]);
     return { usage: estimate.usage ?? database.bytes, quota: estimate.quota ?? 0, contentBytes: database.bytes, databases: [database] };
 }
 

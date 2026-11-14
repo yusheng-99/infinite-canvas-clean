@@ -13,6 +13,9 @@ export function createCanvasNodeGroup(nodes: CanvasNodeData[], connections: Canv
                     changed = true;
                 }
             });
+            if (node.type === "group") nodes.filter((child) => child.metadata?.groupId === node.id).forEach((child) => {
+                if (!ids.has(child.id)) { ids.add(child.id); changed = true; }
+            });
         });
     }
 
@@ -31,7 +34,7 @@ export function createCanvasNodeGroup(nodes: CanvasNodeData[], connections: Canv
     };
 }
 
-export function instantiateCanvasNodeGroup(group: CanvasNodeGroupData, center: Position, copyTitle = false): CanvasNodeGroupData {
+export function instantiateCanvasNodeGroup(group: CanvasNodeGroupData, center: Position, copyTitle = false, preserveExternalReferences = false): CanvasNodeGroupData {
     if (!group.nodes.length) return { nodes: [], connections: [] };
     const bounds = group.nodes.reduce(
         (result, node) => ({
@@ -51,25 +54,28 @@ export function instantiateCanvasNodeGroup(group: CanvasNodeGroupData, center: P
         node.id = idMap.get(source.id)!;
         node.title = copyTitle && !source.title.endsWith(" Copy") ? `${source.title} Copy` : source.title;
         node.position = { x: source.position.x + dx, y: source.position.y + dy };
-        node.metadata = remapMetadata(source.metadata, idMap);
+        node.metadata = remapMetadata(source.metadata, idMap, preserveExternalReferences);
         return node;
     });
     const connections = group.connections.flatMap((source, index) => {
-        const fromNodeId = idMap.get(source.fromNodeId);
+        const fromNodeId = idMap.get(source.fromNodeId) || (preserveExternalReferences ? source.fromNodeId : undefined);
         const toNodeId = idMap.get(source.toNodeId);
         return fromNodeId && toNodeId ? [{ ...structuredClone(source), id: `conn-${stamp}-${index}-${Math.random().toString(36).slice(2, 7)}`, fromNodeId, toNodeId }] : [];
     });
     return { nodes, connections };
 }
 
-function remapMetadata(metadata: CanvasNodeMetadata | undefined, idMap: Map<string, string>) {
+function remapMetadata(metadata: CanvasNodeMetadata | undefined, idMap: Map<string, string>, preserveExternalReferences: boolean) {
     if (!metadata) return undefined;
     const next = structuredClone(metadata);
     remapId(next, "batchRootId", idMap);
     remapId(next, "primaryImageId", idMap);
     remapId(next, "upstreamEditSourceId", idMap);
+    remapId(next, "groupId", idMap);
+    delete next.videoTask;
+    delete next.imageTask;
     if (next.batchChildIds) next.batchChildIds = next.batchChildIds.flatMap((id) => (idMap.has(id) ? [idMap.get(id)!] : []));
-    if (next.composerContent) next.composerContent = next.composerContent.replace(/@\[node:([^\]]+)\]/g, (_token, id: string) => (idMap.has(id) ? `@[node:${idMap.get(id)}]` : ""));
+    if (next.composerContent) next.composerContent = next.composerContent.replace(/@\[node:([^\]]+)\]/g, (_token, id: string) => (idMap.has(id) ? `@[node:${idMap.get(id)}]` : preserveExternalReferences ? `@[node:${id}]` : ""));
     if (next.status === "loading" || next.status === "error" || next.isRetrying) {
         next.status = "idle";
         delete next.errorDetails;
@@ -80,10 +86,28 @@ function remapMetadata(metadata: CanvasNodeMetadata | undefined, idMap: Map<stri
     return next;
 }
 
-function remapId(metadata: CanvasNodeMetadata, key: "batchRootId" | "primaryImageId" | "upstreamEditSourceId", idMap: Map<string, string>) {
+function remapId(metadata: CanvasNodeMetadata, key: "batchRootId" | "primaryImageId" | "upstreamEditSourceId" | "groupId", idMap: Map<string, string>) {
     const id = metadata[key];
     if (!id) return;
     const mapped = idMap.get(id);
     if (mapped) metadata[key] = mapped;
     else delete metadata[key];
+}
+
+export function groupCanvasSelection(nodes: CanvasNodeData[], selectedIds: Set<string>, id: string): CanvasNodeData[] {
+    const selected = nodes.filter((node) => selectedIds.has(node.id));
+    if (selected.length < 2 || selected.some((node) => node.type === "group")) throw new Error("请选择至少两个普通节点打组");
+    const ids = new Set(selected.flatMap((node) => [node.id, ...(node.metadata?.batchChildIds || [])]));
+    const children = nodes.filter((node) => ids.has(node.id));
+    const left = Math.min(...children.map((node) => node.position.x)) - 32;
+    const top = Math.min(...children.map((node) => node.position.y)) - 48;
+    const group: CanvasNodeData = { id, type: "group" as CanvasNodeData["type"], title: "组", position: { x: left, y: top }, width: Math.max(...children.map((node) => node.position.x + node.width)) - left + 32, height: Math.max(...children.map((node) => node.position.y + node.height)) - top + 32, metadata: {} };
+    return [group, ...nodes.map((node) => ids.has(node.id) ? { ...node, metadata: { ...node.metadata, groupId: id } } : node)];
+}
+
+export function ungroupCanvasNodes(nodes: CanvasNodeData[], connections: CanvasConnection[], groupId: string): CanvasNodeGroupData {
+    const children = nodes.filter((node) => node.metadata?.groupId === groupId);
+    const references = children.filter((node) => node.type === "text" ? node.metadata?.content || node.metadata?.prompt : ["image", "video", "audio"].includes(node.type) && node.metadata?.content);
+    const edges = connections.flatMap((edge) => edge.toNodeId === groupId ? [] : edge.fromNodeId === groupId ? references.map((node) => ({ ...edge, id: `${edge.id}:${node.id}`, fromNodeId: node.id })) : [edge]);
+    return { nodes: nodes.filter((node) => node.id !== groupId).map((node) => node.metadata?.groupId === groupId ? { ...node, metadata: { ...node.metadata, groupId: undefined } } : node), connections: [...new Map(edges.map((edge) => [`${edge.fromNodeId}:${edge.toNodeId}`, edge])).values()] };
 }

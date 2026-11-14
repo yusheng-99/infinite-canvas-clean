@@ -2,6 +2,7 @@
     "rewrites": [
         { "source": "/api/prompt-manager", "destination": "https://prompt.vioaki.xyz/api/gallery" },
         { "source": "/api/catbox-upload", "destination": "https://catbox.moe/user/api.php" },
+        { "source": "/api/:path*", "destination": "/backend-unavailable.json" },
         { "source": "/(.*)", "destination": "/index.html" }
     ]
 }

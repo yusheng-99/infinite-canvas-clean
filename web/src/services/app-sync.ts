@@ -8,13 +8,13 @@ import { downloadWebdavFile, uploadWebdavFile, WEBDAV_MANIFEST_FILE_NAME } from 
 import type { Asset } from "@/stores/use-asset-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import type { WebdavSyncConfig } from "@/stores/use-config-store";
-import type { CanvasProject } from "@/app/(user)/canvas/stores/use-canvas-store";
+import type { CanvasDeletedProject, CanvasProject } from "@/app/(user)/canvas/stores/use-canvas-store";
 import { useCanvasStore } from "@/app/(user)/canvas/stores/use-canvas-store";
 
 type StoredLog = Record<string, unknown> & { id?: string };
 export type AppSyncDomainKey = "canvas" | "assets" | "image-workbench" | "video-workbench";
 type DomainKey = AppSyncDomainKey;
-type CanvasDomainData = { projects: CanvasProject[] };
+type CanvasDomainData = { projects: CanvasProject[]; deleted: CanvasDeletedProject[] };
 type AssetDomainData = { assets: Asset[] };
 type LogDomainData = { logs: StoredLog[] };
 
@@ -90,10 +90,10 @@ export async function syncAppDataToWebdav(config: WebdavSyncConfig, onProgress?:
         syncDomain<CanvasDomainData>(config, onProgress, {
             key: "canvas",
             label: "画布",
-            emptyData: { projects: [] },
-            localData: async () => ({ projects: useCanvasStore.getState().projects }),
-            mergeData: (local, remote) => ({ projects: mergeById(local.projects, remote.projects, "updatedAt") }),
-            applyData: async (data) => useCanvasStore.getState().replaceProjects(data.projects),
+            emptyData: { projects: [], deleted: [] },
+            localData: async () => ({ projects: useCanvasStore.getState().projects, deleted: useCanvasStore.getState().deletedProjects }),
+            mergeData: mergeCanvasData,
+            applyData: async (data) => useCanvasStore.getState().replaceProjects(data.projects, data.deleted),
         }),
         syncDomain<AssetDomainData>(config, onProgress, {
             key: "assets",
@@ -291,6 +291,22 @@ async function replaceStoredLogs(store: LogStore, logs: StoredLog[]) {
         const id = getStringField(log, "id");
         if (id) await store.setItem(id, log);
     });
+}
+
+export function mergeCanvasData(local: CanvasDomainData, remote: CanvasDomainData): CanvasDomainData {
+    const deletedById = new Map<string, string>();
+    for (const item of [...(local.deleted || []), ...(remote.deleted || [])]) {
+        if (!item.id || !Number.isFinite(Date.parse(item.deletedAt))) continue;
+        if (!deletedById.has(item.id) || Date.parse(item.deletedAt) > Date.parse(deletedById.get(item.id)!)) deletedById.set(item.id, item.deletedAt);
+    }
+    const projects = mergeById(local.projects, remote.projects, "updatedAt").filter((project) => {
+        const deletedAt = deletedById.get(project.id);
+        if (!deletedAt) return true;
+        if (getTime(project as unknown as Record<string, unknown>, "updatedAt") <= Date.parse(deletedAt)) return false;
+        deletedById.delete(project.id);
+        return true;
+    });
+    return { projects, deleted: [...deletedById].map(([id, deletedAt]) => ({ id, deletedAt })) };
 }
 
 function mergeById<T extends { id?: string }>(local: T[], remote: T[], timeKey: string) {

@@ -1,47 +1,51 @@
 ---
 title: 快速开始
-description: 用最少步骤把无限画布跑起来
+description: 统一启动画布和内置生成后端
 ---
 
 # 快速开始
 
-如果你只是想先把项目跑起来，优先部署或启动 `web/` 前端。
-
-## Vercel 部署
-
-在 Vercel 中导入仓库后，将项目根目录设为 `web/`。Vercel 会按 `web/package.json` 构建，并使用 `web/vercel.json` 的路由配置。当前版本的 AI 请求由浏览器前台直连用户自己的 OpenAI 兼容地址，不需要额外配置服务端。
-
 ## 本地启动
 
-```bash
-git clone https://github.com/yusheng-99/infinite-canvas-clean.git
-cd infinite-canvas-clean
-cd web
-bun install
-bun run dev
-```
-
-启动后访问：
-
-```text
-http://localhost:3000
-```
-
-## Docker 启动
-
-如果你需要基于当前源码构建镜像：
+安装 Python、[uv](https://docs.astral.sh/uv/) 和 Bun 或 Node.js。然后在仓库根目录运行：
 
 ```bash
-docker build -t infinite-canvas .
-docker run --rm -p 3000:3000 infinite-canvas
+python start.py
 ```
 
-## 首次使用建议
+Windows 可双击 `start.bat`。启动后访问之前使用的 `http://localhost:3000`。终端按 Ctrl+C 或运行 `python start.py --stop`，会一起停止前端和后端。启动失败时窗口会保留错误信息。
 
-- 先打开右上角配置弹窗，填入自己的 `Base URL`、`API Key` 和模型名。
-- 如果需要跨设备同步画布、素材和生成记录，可在配置弹窗中填写 WebDAV。
+本地启动不需要 Docker；旧配置中的 FlareSolverr 设置不再启用，原配置文件不会因此自动改写。
 
-## 说明
+## 配置账号和模型
 
-- 当前画布项目和“我的素材”主要保存在浏览器本地，WebDAV 同步需要用户自行配置。
-- AI API Key 保存在浏览器本地，并由前端直接请求 OpenAI 兼容接口。
+打开右上角“配置与用户偏好 → 内置反代”，即可导入或刷新 GPT、Codex、Adobe 账号，拉取模型并管理代理；内置渠道会显示在原有模型选择器中。
+
+Adobe Cookie Exporter 和 Credential Helper 可从同一处下载，助手直接连接当前画布地址。浏览器插件需要重新安装新版脚本，旧版仍会使用旧地址。
+
+现有外部渠道、自定义模型脚本和 WebDAV 配置仍在原位置。外部渠道的 API Key 保存在浏览器，浏览器会直接请求外部服务；内置账号凭据保存在后端。
+
+## 旧项目一次性迁入
+
+先停止旧服务，再在画布仓库根目录运行：
+
+```powershell
+python scripts/import-legacy.py --from "C:\Users\Ethan\Desktop\chatgpt2api"
+```
+
+工具先备份旧配置、账号、任务与结果文件到 `data/migration-backups/`，然后复制到 `data/backend/`。目标目录已有数据时会拒绝覆盖；源目录不会被删除。旧目录中已经缺失的结果文件无法通过迁入恢复。导入完成后启动画布，不再读取旧项目。
+
+图片和视频任务会保存编号，页面刷新或暂停后可继续查询。上游接单结果未确认且没有可查询编号时，系统保留原任务，不会自动重新提交。可在“内置反代 → 最近任务”查看状态和结果。
+
+## Docker 和浏览器数据
+
+```bash
+docker compose up -d --build
+docker compose down
+```
+
+Compose 默认只在本机的 `http://localhost:3000` 提供统一入口，`data/backend/` 保存服务端配置、账号、任务、日志及结果文件。画布项目、素材、画廊和生成记录仍在浏览器本地。
+
+浏览器数据按协议、主机和端口隔离。继续使用原来的地址；如需换地址，请先导出画布 JSON 或用 WebDAV 备份，再在新地址导入或恢复。
+
+纯静态部署可继续使用外部 API 渠道，但没有内置账号后端；完整能力使用本地启动或 [Docker Compose](./docker)。

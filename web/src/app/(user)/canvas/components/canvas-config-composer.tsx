@@ -8,12 +8,14 @@ import { FileText, Image as ImageIcon, Music2, Video, X } from "lucide-react";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
+import { CanvasNodeReferenceBar, type ReferenceBarProps } from "./canvas-node-reference-bar";
 
 type CanvasConfigComposerProps = {
     value: string;
     inputs: NodeGenerationInput[];
     onChange: (value: string) => void;
     onClose: () => void;
+    referenceBar: ReferenceBarProps;
 };
 
 type Token =
@@ -26,7 +28,7 @@ type MentionState = {
 
 export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
 
-export function CanvasConfigComposer({ value, inputs, onChange, onClose }: CanvasConfigComposerProps) {
+export function CanvasConfigComposer({ value, inputs, onChange, onClose, referenceBar }: CanvasConfigComposerProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
@@ -115,6 +117,7 @@ export function CanvasConfigComposer({ value, inputs, onChange, onClose }: Canva
             onPointerDown={stopCanvasInteraction}
             onWheel={(event) => event.stopPropagation()}
         >
+            <CanvasNodeReferenceBar {...referenceBar} />
             <div className="mb-2 flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-baseline gap-2">
                     <div className="shrink-0 text-xs font-semibold">组装提示词</div>

@@ -2,6 +2,10 @@
 .idea
 docs2
 data
+backend/.venv
+**/__pycache__
+backend/config.json
+backend/accounts*.json
 docs/.next
 docs/.source
 docs/node_modules

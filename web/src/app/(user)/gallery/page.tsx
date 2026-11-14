@@ -1,4 +1,5 @@
 "use client";
+import { ImageThumbnail } from "@/components/image-thumbnail";
 
 import { Image as ImageIcon, Search, Trash2, Upload } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -120,7 +121,7 @@ export default function GalleryPage() {
                                         setPreviewOpen(true);
                                     }}
                                 >
-                                    <img src={item.url} alt={item.title} className="block aspect-[4/3] w-full object-cover" loading="lazy" decoding="async" />
+                                    <ImageThumbnail src={item.url} storageKey={item.storageKey} alt={item.title} className="block aspect-[4/3] w-full object-cover" loading="lazy" decoding="async" />
                                     <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/55 to-transparent px-4 pb-3 pt-10 opacity-0 transition group-hover:opacity-100">
                                         <span className="block truncate text-sm font-medium text-white">{item.title}</span>
                                     </span>

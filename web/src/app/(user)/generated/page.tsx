@@ -1,4 +1,5 @@
 "use client";
+import { ImageThumbnail } from "@/components/image-thumbnail";
 
 import { App, Button, Empty, Input, Segmented } from "antd";
 import localforage from "localforage";
@@ -116,7 +117,7 @@ export default function GeneratedPage() {
                             return (
                                 <article key={item.id} className="hover-float-card group relative overflow-hidden rounded-2xl bg-card ring-1 ring-border/40 hover:ring-border">
                                     <button type="button" className="block w-full text-left" onClick={() => { setPreviewIndex(index); setPreviewOpen(true); }}>
-                                        <img src={item.url} alt={item.title} className="block aspect-[4/3] w-full object-cover" loading="lazy" decoding="async" />
+                                        <ImageThumbnail src={item.url} storageKey={item.storageKey} alt={item.title} className="block aspect-[4/3] w-full object-cover" loading="lazy" decoding="async" />
                                         <span className="pointer-events-none absolute inset-x-0 top-0 truncate bg-gradient-to-b from-black/55 to-transparent px-3 pb-8 pt-3 text-xs font-medium text-white">{item.sourceLabel}</span>
                                     </button>
                                     <div className="flex h-[58px] items-center justify-between gap-3 px-3">

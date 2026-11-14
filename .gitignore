@@ -11,3 +11,9 @@ data/
 .DS_Store
 .idea
 .tmp/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+backend/config.json
+backend/accounts*.json

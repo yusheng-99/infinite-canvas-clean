@@ -16,6 +16,7 @@
 
 - [本地开发](/docs/backend/local-development)
 - [画布数据结构](/docs/backend/canvas-data-structure)
+- [内置接口响应](/docs/backend/api-response)
 
 ## 商务合作
 

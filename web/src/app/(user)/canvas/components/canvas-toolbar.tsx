@@ -21,6 +21,7 @@ export function CanvasToolbar({
     onAddText,
     onAddConfig,
     onAddGroup,
+    onGroupSelection,
     onUndo,
     onRedo,
     onUpload,
@@ -46,6 +47,7 @@ export function CanvasToolbar({
     onAddText: () => void;
     onAddConfig: () => void;
     onAddGroup: () => void;
+    onGroupSelection: () => void;
     onUndo: () => void;
     onRedo: () => void;
     onUpload: () => void;
@@ -188,6 +190,7 @@ export function CanvasToolbar({
                 </Popover>
 
                 <Divider theme={theme} />
+                {selectedCount > 1 ? <ToolbarButton id="tool-group-selection" label="选中节点打组" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onGroupSelection}><Group className="size-4" /></ToolbarButton> : null}
                 <ToolbarButton id="tool-save-group" label="存为节点组" disabled={!selectedCount} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onSaveNodeGroup}>
                     <FolderPlus className="size-4" />
                 </ToolbarButton>
@@ -287,6 +290,7 @@ function toolLabel(id: string) {
         case "tool-audio": return "添加音频";
         case "tool-config": return "生成配置";
         case "tool-group": return "组";
+        case "tool-group-selection": return "选中节点打组";
         case "tool-upload": return "上传本地素材";
         case "tool-assets": return "我的素材";
         case "tool-style": return "外观设置";

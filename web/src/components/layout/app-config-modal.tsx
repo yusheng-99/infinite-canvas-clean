@@ -1,18 +1,19 @@
 "use client";
 
-import { App, Button, Form, Input, Modal, Progress, Segmented, Select, Tabs } from "antd";
+import { App, Button, Form, Input, Modal, Progress, Segmented, Select, Switch, Tabs } from "antd";
 import { CircleAlert, Cloud, FileCode2, Play, Plus, RefreshCw, Trash2, Upload, Wifi } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { ModelPicker } from "@/components/model-picker";
 import { ConfigLocalStorage } from "@/components/layout/config-local-storage";
+import { BuiltinBackendPanel } from "@/components/layout/builtin-backend-panel";
 import { fetchChannelModels } from "@/services/api/image";
 import { MODEL_SCRIPT_TEMPLATES } from "@/services/api/model-script";
 import { syncAppDataToWebdav, type AppSyncDomainKey, type AppSyncProgressEvent } from "@/services/app-sync";
 import { testWebdavConnection, WEBDAV_MANIFEST_FILE_NAME } from "@/services/webdav-sync";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { playImageSuccessSound } from "@/lib/image-success-sound";
-import { createModelChannel, defaultBaseUrlForApiFormat, filterModelsByCapability, modelOptionLabel, modelOptionName, modelOptionsFromChannels, normalizeModelOptionValue, resolveModelChannel, resolveModelScript, useConfigStore, type AiConfig, type ApiCallFormat, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import { OPENAI_CHANNEL, createModelChannel, defaultBaseUrlForApiFormat, filterModelsByCapability, modelOptionLabel, modelOptionName, modelOptionsFromChannels, normalizeModelOptionValue, resolveModelChannel, resolveModelScript, useConfigStore, type AiConfig, type ApiCallFormat, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
 
 type ModelGroup = {
     capability: ModelCapability;
@@ -93,7 +94,7 @@ export function AppConfigModal() {
     };
 
     const finishConfig = () => {
-        const ready = config.channels.some((channel) => channel.baseUrl.trim() && channel.apiKey.trim() && channel.models.length);
+        const ready = config.channels.some((channel) => channel.models.length && (channel.builtinSource || channel.baseUrl.trim() && channel.apiKey.trim()));
         setConfigDialogOpen(false);
         if (!ready) return;
         message.success(shouldPromptContinue ? "配置已保存，请继续刚才的请求" : "配置已保存");
@@ -124,6 +125,7 @@ export function AppConfigModal() {
     const saveModelScript = () => {
         if (!scriptEditor) return;
         const channel = resolveModelChannel(config, scriptEditor.model);
+        if (!channel) return message.warning("所选模型或渠道已不可用，请重新选择模型");
         const model = modelOptionName(scriptEditor.model);
         const modelScripts = { ...channel.modelScripts };
         if (scriptDraft.trim()) modelScripts[model] = scriptDraft.trim();
@@ -138,6 +140,7 @@ export function AppConfigModal() {
     };
 
     const deleteChannel = (id: string) => {
+        if (id === OPENAI_CHANNEL.id || config.channels.find((channel) => channel.id === id)?.builtinSource) return;
         if (config.channels.length <= 1) {
             message.warning("至少保留一个渠道");
             return;
@@ -146,7 +149,7 @@ export function AppConfigModal() {
     };
 
     const refreshChannelModels = async (channel: ModelChannel) => {
-        if (!channel.baseUrl.trim() || !channel.apiKey.trim()) {
+        if (!channel.builtinSource && (!channel.baseUrl.trim() || !channel.apiKey.trim())) {
             message.error("请先填写该渠道的 Base URL 和 API Key");
             return;
         }
@@ -163,7 +166,7 @@ export function AppConfigModal() {
     };
 
     const refreshAllModels = async () => {
-        const runnable = config.channels.filter((channel) => channel.baseUrl.trim() && channel.apiKey.trim());
+        const runnable = config.channels.filter((channel) => !channel.builtinSource && channel.baseUrl.trim() && channel.apiKey.trim());
         if (!runnable.length) {
             message.error("请先填写至少一个渠道的 Base URL 和 API Key");
             return;
@@ -281,6 +284,7 @@ export function AppConfigModal() {
                 activeKey={activeTab}
                 onChange={setActiveTab}
                 items={[
+                    { key: "builtin", label: "内置反代", children: <BuiltinBackendPanel /> },
                     {
                         key: "channels",
                         label: "渠道",
@@ -307,7 +311,12 @@ export function AppConfigModal() {
                                     </div>
                                 </div>
                                 <div className="space-y-3">
-                                    {config.channels.map((channel) => (
+                                    {config.channels.map((channel) => channel.builtinSource ? (
+                                        <section key={channel.id} className="flex items-center justify-between gap-3 rounded-lg p-3">
+                                            <div><div className="text-sm font-semibold">{channel.name}</div><div className="mt-1 text-xs opacity-60">后端账号池 · {channel.models.length} 个模型</div></div>
+                                            <Button size="small" onClick={() => setActiveTab("builtin")}>管理账号</Button>
+                                        </section>
+                                    ) : (
                                         <section key={channel.id} className="rounded-lg border border-stone-200 p-3 dark:border-stone-800">
                                             <div className="mb-3 flex items-center justify-between gap-3">
                                                 <div className="min-w-0">
@@ -320,18 +329,18 @@ export function AppConfigModal() {
                                                     <Button size="small" loading={loadingChannelId === channel.id} onClick={() => void refreshChannelModels(channel)}>
                                                         拉取模型
                                                     </Button>
-                                                    <Button size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => deleteChannel(channel.id)} />
+                                                    {channel.id !== OPENAI_CHANNEL.id ? <Button size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => deleteChannel(channel.id)} /> : null}
                                                 </div>
                                             </div>
                                             <div className="grid gap-4 md:grid-cols-2">
                                                 <Form.Item label="渠道名称" className="mb-0">
-                                                    <Input value={channel.name} onChange={(event) => updateChannel(channel.id, { name: event.target.value })} />
+                                                    <Input readOnly={channel.id === OPENAI_CHANNEL.id} value={channel.name} onChange={(event) => updateChannel(channel.id, { name: event.target.value })} />
                                                 </Form.Item>
                                                 <Form.Item label="调用格式" className="mb-0">
-                                                    <Select value={channel.apiFormat} options={apiFormatOptions} onChange={(value: ApiCallFormat) => updateChannelApiFormat(channel, value)} />
+                                                    <Select disabled={channel.id === OPENAI_CHANNEL.id} value={channel.apiFormat} options={apiFormatOptions} onChange={(value: ApiCallFormat) => updateChannelApiFormat(channel, value)} />
                                                 </Form.Item>
                                                 <Form.Item label="Base URL" className="mb-0">
-                                                    <Input value={channel.baseUrl} onChange={(event) => updateChannel(channel.id, { baseUrl: event.target.value })} />
+                                                    <Input readOnly={channel.id === OPENAI_CHANNEL.id} value={channel.baseUrl} onChange={(event) => updateChannel(channel.id, { baseUrl: event.target.value })} />
                                                 </Form.Item>
                                                 <Form.Item label="API Key" className="mb-0">
                                                     <Input.Password value={channel.apiKey} onChange={(event) => updateChannel(channel.id, { apiKey: event.target.value })} />
@@ -339,6 +348,14 @@ export function AppConfigModal() {
                                                 <Form.Item label="模型列表" className="mb-0 md:col-span-2">
                                                     <Select mode="tags" showSearch allowClear maxTagCount="responsive" placeholder="输入模型名，或点击拉取模型" value={channel.models} onChange={(models) => updateChannel(channel.id, { models })} />
                                                 </Form.Item>
+                                                {channel.id === OPENAI_CHANNEL.id ? <>
+                                                    <Form.Item label="流式预览" extra="生成过程中逐步显示预览图" className="mb-0">
+                                                        <Switch aria-label="流式预览" checked={channel.imagePreviewEnabled !== false} onChange={(imagePreviewEnabled) => updateChannel(channel.id, { imagePreviewEnabled })} />
+                                                    </Form.Item>
+                                                    <Form.Item label="较宽松审核" extra="关闭后不发送审核参数，使用接口默认设置" className="mb-0">
+                                                        <Switch aria-label="较宽松审核" checked={channel.imageModerationEnabled !== false} onChange={(imageModerationEnabled) => updateChannel(channel.id, { imageModerationEnabled })} />
+                                                    </Form.Item>
+                                                </> : null}
                                             </div>
                                         </section>
                                     ))}
@@ -394,6 +411,12 @@ export function AppConfigModal() {
                         children: (
                             <Form layout="vertical" requiredMark={false}>
                                 <div className="grid gap-4 md:grid-cols-4">
+                                    <Form.Item label="已有内容的节点再次生成时" extra="原地生成会替换当前内容；旧图不自动作为参考。" className="mb-4 md:col-span-2">
+                                        <Select value={config.nodeRegenerateBehavior} options={[{ label: "新建节点", value: "new" }, { label: "原地重新生成", value: "overwrite" }]} onChange={(value) => updateConfig("nodeRegenerateBehavior", value)} />
+                                    </Form.Item>
+                                    <Form.Item label="默认文本生成次数" className="mb-4">
+                                        <Input type="number" min={1} max={15} value={config.textCount} onChange={(event) => updateConfig("textCount", event.target.value)} onBlur={(event) => updateConfig("textCount", normalizeImageCount(event.target.value))} />
+                                    </Form.Item>
                                     <Form.Item label="画布默认生图张数" extra="新建画布生图和配置节点默认使用，单个节点仍可单独覆盖。" className="mb-4">
                                         <Input
                                             type="number"
@@ -542,7 +565,7 @@ export function AppConfigModal() {
                 cancelText="取消"
             >
                 <div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs leading-5 text-blue-800 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-200">
-                    脚本作为异步函数体运行，最后需要 return 结果；可直接使用 prompt、images、params、model、baseUrl、apiKey、http、request、poll、sleep、signal。留空保存将恢复系统默认调用。
+                    脚本作为异步函数体运行，最后需要 return 结果；可使用 prompt、images、videos、audios、params、model、baseUrl、apiKey、http、request、poll、sleep、signal。视频脚本可在创建时返回 {"{ id }"}，查询时按 params.taskId 返回状态或视频结果，以支持刷新后续查。留空保存将恢复系统默认调用。
                 </div>
                 <div className="mb-3 flex flex-wrap gap-2">
                     <Button size="small" onClick={() => scriptEditor && setScriptDraft(MODEL_SCRIPT_TEMPLATES[scriptEditor.capability])}>插入 OpenAI 兼容模板</Button>
@@ -592,8 +615,7 @@ function keepOrSuggest(current: string[], suggested: string[], allModels: string
 }
 
 function normalizeDefaultModel(value: string, options: string[]) {
-    if (options.includes(value)) return value;
-    return options[0] || value;
+    return value || options[0] || "";
 }
 
 function normalizeImageCount(value: string) {

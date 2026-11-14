@@ -2,13 +2,14 @@
 
 import { useEffect } from "react";
 import type { ReactNode } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Camera, Plus, RefreshCw, Trash2, Ungroup } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ContextMenuState } from "../types";
+import type { VideoFramePosition } from "../utils/canvas-video-frame";
 
-export function CanvasNodeContextMenu({ menu, onClose, onDuplicate, onDelete }: { menu: ContextMenuState; onClose: () => void; onDuplicate: () => void; onDelete: () => void }) {
+export function CanvasNodeContextMenu({ menu, onClose, onDuplicate, onDelete, onUngroup, onCaptureFrame, onResumeTask }: { menu: ContextMenuState; onClose: () => void; onDuplicate: () => void; onDelete: () => void; onUngroup?: () => void; onCaptureFrame?: (position: VideoFramePosition) => void; onResumeTask?: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
     useEffect(() => {
@@ -27,8 +28,11 @@ export function CanvasNodeContextMenu({ menu, onClose, onDuplicate, onDelete }: 
             style={{ left: menu.x, top: menu.y, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onPointerDown={(event) => event.stopPropagation()}
         >
-            {menu.type === "node" ? <MenuButton icon={<Plus className="size-4" />} label="Duplicate" onClick={onDuplicate} /> : null}
-            <MenuButton icon={<Trash2 className="size-4" />} label="Delete" onClick={onDelete} danger />
+            {menu.type === "node" ? <MenuButton icon={<Plus className="size-4" />} label="创建副本" onClick={onDuplicate} /> : null}
+            {onUngroup ? <MenuButton icon={<Ungroup className="size-4" />} label="解散组" onClick={onUngroup} /> : null}
+            {onResumeTask ? <MenuButton icon={<RefreshCw className="size-4" />} label="获取视频任务状态" onClick={onResumeTask} /> : null}
+            {onCaptureFrame ? ([['first', '首帧'], ['last', '尾帧'], ['current', '当前帧']] as const).map(([position, label]) => <MenuButton key={position} icon={<Camera className="size-4" />} label={`截取${label}`} onClick={() => onCaptureFrame(position)} />) : null}
+            <MenuButton icon={<Trash2 className="size-4" />} label="删除" onClick={onDelete} danger />
         </div>
     );
 }

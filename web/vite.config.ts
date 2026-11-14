@@ -22,7 +22,11 @@ export default defineConfig({
         __APP_RELEASES__: JSON.stringify(parseChangelog(localChangelog)),
     },
     server: {
+        host: "127.0.0.1",
+        port: 3000,
+        strictPort: true,
         proxy: {
+            "/api/internal": { target: "http://127.0.0.1:3001", changeOrigin: false },
             "/api/prompt-manager": {
                 target: "https://prompt.vioaki.xyz",
                 changeOrigin: true,
@@ -33,6 +37,8 @@ export default defineConfig({
                 changeOrigin: true,
                 rewrite: () => "/user/api.php",
             },
+            "/api/": { target: "http://127.0.0.1:3001", changeOrigin: false },
+            "/v1": { target: "http://127.0.0.1:3001", changeOrigin: false },
         },
     },
 });

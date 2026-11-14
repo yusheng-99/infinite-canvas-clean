@@ -7,6 +7,7 @@ import { readLocalStorageUsage, type LocalStorageUsage } from "@/services/local-
 const storeLabels: Record<string, string> = {
     app_state: "画布、素材与用户设置",
     image_files: "本地图片",
+    image_thumbnails: "图片缩略图缓存",
     media_files: "视频与音频",
     image_generation_logs: "生图记录",
     video_generation_logs: "视频记录",
@@ -54,13 +55,13 @@ export function ConfigLocalStorage({ active }: { active: boolean }) {
                     <>
                         <div className="mt-4 grid gap-3 sm:grid-cols-3">
                             <StorageMetric icon={<Database className="size-4" />} label="应用数据" value={formatStorageBytes(indexedDbBytes)} hint="按内容逐项计算" />
-                            <StorageMetric icon={<HardDrive className="size-4" />} label="站点总占用" value={formatStorageBytes(usage.usage)} hint="由浏览器统计" />
-                            <StorageMetric icon={<Layers3 className="size-4" />} label="可用额度" value={formatStorageBytes(usage.quota)} hint="由浏览器分配" />
+                            <StorageMetric icon={<HardDrive className="size-4" />} label={usage.quota ? "站点总占用" : "已统计占用"} value={formatStorageBytes(usage.usage)} hint={usage.quota ? "由浏览器统计" : "按 IndexedDB 内容估算"} />
+                            <StorageMetric icon={<Layers3 className="size-4" />} label="可用额度" value={usage.quota ? formatStorageBytes(usage.quota) : "未知"} hint="由浏览器分配" />
                         </div>
-                        <div className="mt-4">
+                        {usage.quota > 0 ? <div className="mt-4">
                             <div className="mb-1 flex justify-between text-xs text-muted-foreground"><span>额度使用情况</span><span className="tabular-nums">{percent.toFixed(2)}%</span></div>
                             <Progress percent={percent} showInfo={false} size="small" />
-                        </div>
+                        </div> : null}
                     </>
                 ) : null}
             </section>

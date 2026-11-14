@@ -21,18 +21,14 @@
 
 ## 后端规范
 
-- 后端使用 Go + Gin + GORM。
-- `handler/` 只处理 HTTP 入参、调用 service、返回 `OK` / `Fail`。
-- `service/` 放业务逻辑、默认值、校验、时间、ID、鉴权等处理。
-- `repository/` 只做数据库访问和 GORM 查询。
-- `model/` 只定义数据结构、枚举和简单模型方法。
-- 列表接口优先沿用 `model.Query`、`Normalize`、分页和标签筛选方式。
-- 业务接口保持 `{ code, data, msg }` 的响应结构。
-- 新增数据表时同步更新 `docs/backend-database.md`。
+- 内置后端位于 `backend/`，使用 Python + FastAPI；`api/` 处理内部 HTTP 接口，`services/` 维护账号池、请求、任务和持久化。
+- 内置能力只供画布使用，新增入口须放在 `/api/internal/` 并沿用本机来源检查、错误响应和凭据脱敏。
+- 沿用已有 Python 上游请求及账号服务；业务持久化位于 `data/backend/`，不要读取旧项目目录或把凭据提交进 Git。
+- Adobe Sherlock 浏览器与提交、查询、下载共用代理解析；调试日志只记录代理指纹，不输出代理账号密码。
 
 ## 前端规范
 
-- 前端使用 Next.js App Router、React、TypeScript、Ant Design、Tailwind、Zustand。
+- 前端使用 Vite、React Router、React、TypeScript、Ant Design、Tailwind、Zustand。
 - 编写 Ant Design 相关代码时，参考 https://ant.design/llms-full.txt 理解组件 API、示例和设计规范，并优先结合项目当前 antd 版本与既有写法。
 - API 请求统一放在 `web/src/services/api/`。
 - 全局或跨页面状态优先放在 `web/src/stores/`。
@@ -88,7 +84,10 @@
 
 ## 项目注意事项
 
+- Adobe Credential Helper 只同步当前网页登录 Token；禁止通过点击生成、修改提示词或自动重试生图来获取或续期凭据。OAuth 有效性使用 Adobe 只读接口确认，Sherlock 会话由后端独立维护。
+- Windows 上获取 Sherlock 会话时，专用浏览器须在独立桌面保持有头运行，不得弹到用户当前桌面或改为无头模式来隐藏窗口。
+
 - 修改完成后，主动重启正在运行的本地服务（前端或后端），确保启动时读取的版本、构建配置等内容立即生效。
 - 当前画布项目和“我的素材”主要保存在浏览器本地，不要在文档中误写成已支持云同步。
-- 当前 AI API Key 存在浏览器本地，并由前端直接请求 OpenAI 兼容接口；涉及安全说明时要写清楚。
-- Docker 静态资源路径目前仍是待办项，文档中不要过度承诺生产部署已经完全验证。
+- 外部渠道 API Key 存在浏览器本地并由前端直接请求外部接口；内置 GPT、Codex、Adobe 凭据保存在项目后端，涉及安全说明时要区分。
+- Docker 的统一入口和静态资源路径已调整，实际构建与部署仍需用户验证，不要在文档中过度承诺已完成验证。

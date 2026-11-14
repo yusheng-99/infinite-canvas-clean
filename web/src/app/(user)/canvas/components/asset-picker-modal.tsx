@@ -7,6 +7,7 @@ import { Eye, PencilLine, Plus, Search, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/image-utils";
 import { useAssetStore, type Asset, type NodeGroupAsset } from "@/stores/use-asset-store";
+import { ImageThumbnail } from "@/components/image-thumbnail";
 
 export type InsertAssetPayload =
     | { kind: "text"; content: string; title: string }
@@ -56,7 +57,7 @@ function PickerCard({ asset, onOpen, onInsert, onRename, onDelete }: { asset: As
             }}
         >
             {cover ? (
-                <img src={cover} alt={asset.title} className="h-44 w-full shrink-0 object-cover" />
+                <ImageThumbnail src={cover} storageKey={asset.kind === "image" && cover === asset.data.dataUrl ? asset.data.storageKey : undefined} alt={asset.title} className="h-44 w-full shrink-0 object-cover" />
             ) : (
                 <div className="line-clamp-7 h-44 shrink-0 overflow-hidden bg-stone-100 p-3 text-xs leading-5 text-stone-500 dark:bg-stone-800 dark:text-stone-400">{asset.kind === "text" ? asset.data.content : groupSummary || asset.title}</div>
             )}

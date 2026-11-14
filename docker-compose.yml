@@ -3,7 +3,26 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: app
     container_name: infinite-canvas
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
     restart: unless-stopped
+  backend:
+    build:
+      context: .
+      target: backend
+    restart: unless-stopped
+    volumes:
+      - ./data/backend:/app/data/backend
+    environment:
+      CANVAS_ALLOWED_HOSTS: ${CANVAS_ALLOWED_HOSTS:-}
+      CANVAS_PUBLIC_ORIGIN: ${CANVAS_PUBLIC_ORIGIN:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3001/api/internal/health',timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12

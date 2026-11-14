@@ -9,6 +9,8 @@ import { formatBytes } from "@/lib/image-utils";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
 import { CanvasNodeType, type CanvasNodeData, type Position } from "../types";
+import { useCanvasStore } from "../stores/use-canvas-store";
+import { ImageThumbnail } from "@/components/image-thumbnail";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 
 type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
@@ -47,13 +49,15 @@ type CanvasNodeProps = {
     onSetBatchPrimary?: (node: CanvasNodeData) => void;
     onRetry?: (node: CanvasNodeData) => void;
     onStopGeneration?: (node: CanvasNodeData) => void;
+    onSelectReference?: (nodeId: string) => void;
     onGenerateImage?: (node: CanvasNodeData) => void;
-    onViewImage?: (node: CanvasNodeData) => void;
+    onViewImage?: (nodeId: string) => void;
     onContextMenu: (event: React.MouseEvent, nodeId: string) => void;
 };
 
 type NodeContentRendererProps = {
     node: CanvasNodeData;
+    scale: number;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     isEditingContent: boolean;
     textareaRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -71,12 +75,14 @@ type NodeContentRendererProps = {
     onRetry?: (node: CanvasNodeData) => void;
     onStopGeneration?: (node: CanvasNodeData) => void;
     onGenerateImage?: (node: CanvasNodeData) => void;
+    onViewImage?: (nodeId: string) => void;
     onToggleBatch?: () => void;
     onSetBatchPrimary?: () => void;
 };
 
 export const CanvasNode = React.memo(function CanvasNode({
     data,
+    onSelectReference,
     scale,
     isSelected,
     isRelated,
@@ -253,6 +259,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     return (
         <div
             data-node-id={data.id}
+            onMouseDownCapture={onSelectReference ? (event) => { if (event.button !== 0 || (event.target as Element).closest("[data-reference-picker-panel]")) return; event.preventDefault(); event.stopPropagation(); onSelectReference(data.id); } : undefined}
             className={`node-element absolute flex select-none flex-col ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"}`}
             style={{
                 transform: `translate(${data.position.x}px, ${data.position.y}px)`,
@@ -289,7 +296,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                     }
                     if (data.type === CanvasNodeType.Image && hasImageContent) {
                         event.stopPropagation();
-                        onViewImage?.(data);
+                        onViewImage?.(data.id);
                         return;
                     }
                     if (data.type !== CanvasNodeType.Text) return;
@@ -312,6 +319,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 >
                     <NodeContent
                         node={data}
+                        scale={scale}
                         theme={theme}
                         isViewportInteracting={isViewportInteracting}
                         isEditingContent={isEditingContent}
@@ -328,6 +336,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onRetry={onRetry}
                         onStopGeneration={onStopGeneration}
                         onGenerateImage={onGenerateImage}
+                        onViewImage={onViewImage}
                         onToggleBatch={() => onToggleBatch?.(data.id)}
                         onSetBatchPrimary={() => onSetBatchPrimary?.(data)}
                         groupChildCount={groupChildCount}
@@ -345,9 +354,9 @@ export const CanvasNode = React.memo(function CanvasNode({
             </div>
 
             {!isGroup ? <ConnectionHandleDot side="left" visible={!isViewportInteracting && (hovered || isSelected || isConnecting)} onMouseDown={(event) => onConnectStart(event, data.id, "target")} /> : null}
-            {!isGroup ? <ConnectionHandleDot side="right" visible={!isViewportInteracting && data.type !== CanvasNodeType.Config && (hovered || isSelected || isConnecting)} onMouseDown={(event) => onConnectStart(event, data.id, "source")} /> : null}
+            <ConnectionHandleDot side="right" visible={!isViewportInteracting && data.type !== CanvasNodeType.Config && (hovered || isSelected || isConnecting)} onMouseDown={(event) => onConnectStart(event, data.id, "source")} />
 
-            {showPanel && !isGroup && renderPanel ? <div className="absolute left-1/2 top-full z-[70] w-[500px] -translate-x-1/2 pt-4">{renderPanel(data)}</div> : null}
+            {showPanel && !isGroup && renderPanel ? <div data-reference-picker-panel className="absolute left-1/2 top-full z-[70] w-[500px] -translate-x-1/2 pt-4">{renderPanel(data)}</div> : null}
         </div>
     );
 }, areCanvasNodePropsEqual);
@@ -381,8 +390,8 @@ function areCanvasNodePropsEqual(prev: CanvasNodeProps, next: CanvasNodeProps) {
 function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Config && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.isBatchRoot) return <ImageNodeContent {...props} />;
-    if (props.node.metadata?.status === "loading") return <LoadingContent node={props.node} theme={props.theme} onStopGeneration={props.onStopGeneration} />;
-    if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />;
+    if (props.node.metadata?.status === "loading") return <LoadingContent node={props.node} theme={props.theme} onStopGeneration={props.onStopGeneration} onViewImage={props.onViewImage} />;
+    if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} onViewImage={props.onViewImage} />;
 
     const Renderer = nodeContentRenderers[props.node.type];
     return Renderer ? <Renderer {...props} /> : <UnknownNodeContent theme={props.theme} />;
@@ -414,11 +423,21 @@ function GroupNodeContent({ theme, groupChildCount }: NodeContentRendererProps) 
     );
 }
 
-function LoadingContent({ node, theme, onStopGeneration }: Pick<NodeContentRendererProps, "node" | "theme" | "onStopGeneration">) {
+function useNodePreview(node: CanvasNodeData) {
+    const previewId = useCanvasStore((state) => state.imagePreviews[node.id] ? node.id : state.imagePreviews[node.metadata?.batchChildIds?.[0] || ""] ? node.metadata?.batchChildIds?.[0] : undefined);
+    const preview = useCanvasStore((state) => state.imagePreviews[previewId || ""]);
+    return { previewId, preview };
+}
+
+function LoadingContent({ node, theme, onStopGeneration, onViewImage }: Pick<NodeContentRendererProps, "node" | "theme" | "onStopGeneration" | "onViewImage">) {
+    const { previewId, preview } = useNodePreview(node);
     return (
-        <div className="relative flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
-            <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-[10px] tracking-[0.2em]">生成中</span>
+        <div className={`relative flex h-full w-full flex-col items-center justify-center gap-3 ${preview ? "cursor-zoom-in" : ""}`} style={{ color: theme.node.activeStroke }} onDoubleClick={previewId ? (event) => { event.stopPropagation(); onViewImage?.(previewId); } : undefined}>
+            {preview ? <img src={preview} alt="生成预览" draggable={false} className="pointer-events-none absolute inset-0 h-full w-full object-contain" /> : null}
+            <div className={`z-10 flex flex-col items-center gap-3 ${preview ? "absolute bottom-3 rounded-lg px-3 py-2" : ""}`} style={preview ? { background: theme.toolbar.panel } : undefined}>
+                <div className={`${preview ? "size-4" : "size-10"} animate-spin rounded-full border-2`} style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
+                <span className="text-[10px] tracking-[0.2em]">{preview ? "生成中 · 预览" : "生成中"}</span>
+            </div>
             {node.metadata?.retryMessage && !node.metadata?.isRetrying ? <span className="max-w-[calc(100%-32px)] truncate text-[10px] opacity-70">{node.metadata.retryMessage}</span> : null}
             <GenerationRetryBadge node={node} />
             <GenerationPauseButton node={node} theme={theme} onStopGeneration={onStopGeneration} />
@@ -426,23 +445,29 @@ function LoadingContent({ node, theme, onStopGeneration }: Pick<NodeContentRende
     );
 }
 
-function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "node" | "theme" | "onRetry">) {
+function ErrorContent({ node, theme, onRetry, onViewImage }: Pick<NodeContentRendererProps, "node" | "theme" | "onRetry" | "onViewImage">) {
+    const { previewId, preview } = useNodePreview(node);
     return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-5 text-center">
-            <div className="text-xs leading-5 text-red-300">{node.metadata?.errorDetails || "生成失败"}</div>
-            <button
-                type="button"
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
-                style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                onClick={(event) => {
-                    event.stopPropagation();
-                    onRetry?.(node);
-                }}
-                onMouseDown={(event) => event.stopPropagation()}
-            >
-                <RefreshCw className="size-3.5" />
-                重试
-            </button>
+        <div className={`relative flex h-full w-full flex-col items-center justify-center gap-3 px-5 text-center ${preview ? "cursor-zoom-in" : ""}`} onDoubleClick={previewId ? (event) => { event.stopPropagation(); onViewImage?.(previewId); } : undefined}>
+            {preview ? <img src={preview} alt="生成失败前的预览" draggable={false} className="pointer-events-none absolute inset-0 h-full w-full object-contain" /> : null}
+            <div className={`z-10 flex max-w-[calc(100%-32px)] flex-col items-center gap-2 ${preview ? "absolute bottom-3 rounded-lg px-3 py-2" : "relative"}`} style={preview ? { background: theme.toolbar.panel } : undefined}>
+                {preview ? <span className="text-xs" style={{ color: theme.node.text }}>上次预览</span> : null}
+                <div className="line-clamp-2 text-xs leading-5 text-red-300" title={node.metadata?.errorDetails}>{node.metadata?.errorDetails || "生成失败"}</div>
+                <button
+                    type="button"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
+                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onRetry?.(node);
+                    }}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                    onMouseDown={(event) => event.stopPropagation()}
+                >
+                    <RefreshCw className="size-3.5" />
+                    重试
+                </button>
+            </div>
         </div>
     );
 }
@@ -513,9 +538,9 @@ function ImageNodeContent(props: NodeContentRendererProps) {
     if (!props.node.metadata?.content && props.isBatchRoot) {
         const content =
             props.node.metadata?.status === "loading" ? (
-                <LoadingContent node={props.node} theme={props.theme} onStopGeneration={props.onStopGeneration} />
+                <LoadingContent node={props.node} theme={props.theme} onStopGeneration={props.onStopGeneration} onViewImage={props.onViewImage} />
             ) : props.node.metadata?.status === "error" ? (
-                <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />
+                <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} onViewImage={props.onViewImage} />
             ) : (
                 <EmptyImageContent {...props} isBatchRoot={false} />
             );
@@ -530,6 +555,7 @@ function ImageNodeContent(props: NodeContentRendererProps) {
     return (
         <ImageContent
             node={props.node}
+            scale={props.scale}
             isBatchRoot={props.isBatchRoot}
             batchCount={props.batchCount}
             batchExpanded={props.batchExpanded}
@@ -570,7 +596,7 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
                 <span className="text-sm">空视频节点</span>
             </div>
         );
-    return <video src={node.metadata.content} controls className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-no-zoom />;
+    return <video data-video-node-id={node.id} src={node.metadata.content} controls className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-no-zoom />;
 }
 
 function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
@@ -594,6 +620,7 @@ function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
 
 function ImageContent({
     node,
+    scale,
     isBatchRoot,
     batchCount,
     batchExpanded,
@@ -606,6 +633,7 @@ function ImageContent({
     isViewportInteracting,
 }: {
     node: CanvasNodeData;
+    scale: number;
     isBatchRoot: boolean;
     batchCount: number;
     batchExpanded: boolean;
@@ -626,8 +654,10 @@ function ImageContent({
         <BatchFrame batchCount={isBatchRoot ? batchCount : 0} batchExpanded={batchExpanded} batchOpening={batchOpening} batchRecovering={batchRecovering} isViewportInteracting={isViewportInteracting} onToggleBatch={onToggleBatch}>
             <div className="h-full w-full overflow-hidden rounded-2xl">
                 {imageSrc ? (
-                    <img
+                    <ImageThumbnail
                         src={imageSrc}
+                        storageKey={node.metadata?.storageKey}
+                        displaySize={Math.max(node.width, node.height) * scale * (globalThis.devicePixelRatio || 1)}
                         alt={node.title}
                         draggable={false}
                         loading="lazy"

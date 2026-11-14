@@ -1,0 +1,12 @@
+{
+  "name": "infinite-canvas-local-image-viewer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test server.test.mjs"
+  },
+  "dependencies": {
+    "sharp": "0.34.5"
+  }
+}

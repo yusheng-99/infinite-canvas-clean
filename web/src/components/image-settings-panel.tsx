@@ -4,21 +4,18 @@ import { type ReactNode, useState } from "react";
 import { ConfigProvider, Switch } from "antd";
 
 import { type CanvasTheme } from "@/lib/canvas-theme";
+import { findResolution, resolutionOptions, resolveDimensions } from "@/lib/image-resolution";
 import type { AiConfig } from "@/stores/use-config-store";
 
 const qualityOptions = [
     { value: "auto", label: "自动" },
+    { value: "max", label: "最高" },
+    { value: "xhigh", label: "超高" },
     { value: "high", label: "高" },
     { value: "medium", label: "中" },
     { value: "low", label: "低" },
 ];
 const DIMENSION_STEP = 16;
-const MAX_DIMENSION = 3840;
-const resolutionOptions = [
-    { value: "1k", label: "1K", base: 1024 },
-    { value: "2k", label: "2K", base: 2048 },
-    { value: "4k", label: "4K", base: 2880 },
-];
 
 const aspectOptions = [
     { value: "1:1", label: "1:1", width: 1024, height: 1024, icon: "square" },
@@ -26,15 +23,18 @@ const aspectOptions = [
     { value: "2:3", label: "2:3", width: 1024, height: 1536, icon: "portrait" },
     { value: "4:3", label: "4:3", width: 1360, height: 1024, icon: "landscape" },
     { value: "3:4", label: "3:4", width: 1024, height: 1360, icon: "portrait" },
+    { value: "5:4", label: "5:4", width: 1280, height: 1024, icon: "landscape" },
+    { value: "4:5", label: "4:5", width: 1024, height: 1280, icon: "portrait" },
     { value: "16:9", label: "16:9", width: 1824, height: 1024, icon: "landscape" },
     { value: "9:16", label: "9:16", width: 1024, height: 1824, icon: "portrait" },
     { value: "21:9", label: "21:9", width: 2384, height: 1024, icon: "landscape" },
+    { value: "9:21", label: "9:21", width: 1024, height: 2384, icon: "portrait" },
     { value: "auto", label: "auto", width: 0, height: 0, icon: "auto" },
 ];
 
 type ImageSettingsPanelProps = {
     config: AiConfig;
-    onConfigChange: (key: "quality" | "size" | "count" | "background", value: string) => void;
+    onConfigChange: (key: "quality" | "size" | "imageResolution" | "count" | "background", value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
     className?: string;
@@ -50,17 +50,23 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const transparentBackground = config.background === "transparent";
     const dimensions = readSizeDimensions(activeSize, aspectOptions[0]);
     const selectedAspect = activeSize === "auto" ? aspectOptions.find((item) => item.value === "auto") : aspectOptions.find((item) => item.value !== "auto" && matchesRatio(dimensions, item));
-    const resolution = findResolution(dimensions);
+    const resolution = config.imageResolution || findResolution(dimensions);
     const selectAspect = (value: string) => {
         const option = aspectOptions.find((item) => item.value === value);
+        onConfigChange("imageResolution", resolution);
         onConfigChange("size", option?.value === "auto" ? "auto" : resolveDimensions(resolution, option?.value || "1:1"));
     };
-    const selectResolution = (value: string) => onConfigChange("size", resolveDimensions(value, selectedAspect?.value === "auto" ? "1:1" : selectedAspect?.value || "1:1"));
+    const selectResolution = (value: string) => {
+        onConfigChange("imageResolution", value);
+        if (activeSize !== "auto") onConfigChange("size", resolveDimensions(value, selectedAspect?.value || "1:1"));
+    };
     const updateDimension = (key: "width" | "height", value: number | null) => {
         const next = Math.max(1, Math.floor(value || dimensions[key] || 1024));
         const width = key === "width" ? next : dimensions.width;
         const height = key === "height" ? next : dimensions.height;
-        onConfigChange("size", `${alignDimension(width, snapDimensionToStep)}x${alignDimension(height, snapDimensionToStep)}`);
+        const aligned = { width: alignDimension(width, snapDimensionToStep), height: alignDimension(height, snapDimensionToStep) };
+        onConfigChange("imageResolution", findResolution(aligned));
+        onConfigChange("size", `${aligned.width}x${aligned.height}`);
     };
 
     return (
@@ -77,7 +83,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 {showTitle ? <div className="text-lg font-semibold">图像设置</div> : null}
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>质量</SettingTitle>
-                    <div className="grid grid-cols-4 gap-2.5">
+                    <div className="grid grid-cols-3 gap-2.5">
                         {qualityOptions.map((item) => (
                             <OptionPill key={item.value} selected={quality === item.value} theme={theme} onClick={() => onConfigChange("quality", item.value)}>
                                 {item.label}
@@ -172,7 +178,7 @@ export function ImageSettingsTheme({ theme, children }: { theme: CanvasTheme; ch
 }
 
 export function imageQualityLabel(value: string) {
-    return ({ auto: "自动", high: "高", medium: "中", low: "低" } as Record<string, string>)[value] || value;
+    return ({ auto: "自动", max: "最高", xhigh: "超高", high: "高", medium: "中", low: "低" } as Record<string, string>)[value] || value;
 }
 
 export function imageSizeLabel(size: string) {
@@ -270,16 +276,6 @@ function readSizeDimensions(size: string, fallback: { width: number; height: num
     return parseDimensions(resolveDimensions("1k", size));
 }
 
-function resolveDimensions(resolution: string, ratio: string) {
-    const [width, height] = ratio.split(":").map(Number);
-    const base = resolutionOptions.find((item) => item.value === resolution)?.base || 1024;
-    const longRatio = Math.max(width, height) / Math.min(width, height);
-    let longSide = Math.floor(Math.sqrt(base * base * longRatio) / DIMENSION_STEP) * DIMENSION_STEP;
-    longSide = Math.min(longSide, MAX_DIMENSION);
-    const shortSide = Math.round((longSide / longRatio) / DIMENSION_STEP) * DIMENSION_STEP;
-    return width >= height ? `${longSide}x${shortSide}` : `${shortSide}x${longSide}`;
-}
-
 function parseDimensions(size: string) {
     const [width, height] = size.split("x").map(Number);
     return { width, height };
@@ -287,11 +283,6 @@ function parseDimensions(size: string) {
 
 function matchesRatio(dimensions: { width: number; height: number }, option: { width: number; height: number }) {
     return Math.abs(dimensions.width / dimensions.height - option.width / option.height) < 0.02;
-}
-
-function findResolution(dimensions: { width: number; height: number }) {
-    const longest = Math.max(dimensions.width, dimensions.height);
-    return longest >= 3600 ? "4k" : longest >= 2000 ? "2k" : "1k";
 }
 
 function alignDimension(value: number, enabled: boolean) {

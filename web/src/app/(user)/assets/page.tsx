@@ -1,4 +1,5 @@
 "use client";
+import { ImageThumbnail } from "@/components/image-thumbnail";
 
 import { Copy, Download, PencilLine, Search, Trash2, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -429,7 +430,7 @@ function AssetCard({ asset, onOpen, onEdit, onRename, onCopy, onDownload, onDele
             cover={
                 <button type="button" className="block h-36 w-full overflow-hidden text-left" onClick={onOpen}>
                     {cover ? (
-                        <img src={cover} alt={asset.title} className="size-full object-cover" loading="lazy" decoding="async" />
+                        <ImageThumbnail src={cover} storageKey={asset.kind === "image" && cover === asset.data.dataUrl ? asset.data.storageKey : undefined} alt={asset.title} className="size-full object-cover" loading="lazy" decoding="async" />
                     ) : (
                         <div className="flex size-full items-center justify-center bg-stone-100 p-5 text-center text-sm leading-6 text-stone-600 dark:bg-stone-900 dark:text-stone-300">
                             <span className="line-clamp-4">{asset.kind === "text" ? asset.data.content : asset.kind === "node-group" ? summary : "暂无封面"}</span>

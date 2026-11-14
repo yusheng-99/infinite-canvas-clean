@@ -1,0 +1,1 @@
+{"error":{"message":"静态部署没有内置后端；请使用仓库根目录的统一启动命令或 Docker Compose。"}}

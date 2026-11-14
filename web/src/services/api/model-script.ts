@@ -1,8 +1,9 @@
 import axios, { type AxiosRequestConfig } from "axios";
 
 import { buildApiUrl, type AiConfig } from "@/stores/use-config-store";
+import type { ImageRequestDetails } from "./image-log";
 
-type ScriptRequestOptions = { signal?: AbortSignal };
+type ScriptRequestOptions = { signal?: AbortSignal; onRequest?: (request: ImageRequestDetails) => void };
 type PollOptions = { intervalMs?: number; timeoutMs?: number };
 
 export type RunModelScriptArgs = {
@@ -10,8 +11,11 @@ export type RunModelScriptArgs = {
     config: AiConfig;
     prompt: string;
     images?: string[];
+    videos?: string[];
+    audios?: string[];
     params?: Record<string, unknown>;
     signal?: AbortSignal;
+    onRequest?: (request: ImageRequestDetails) => void;
 };
 
 function sleep(ms: number, signal?: AbortSignal) {
@@ -28,7 +32,7 @@ function sleep(ms: number, signal?: AbortSignal) {
 function createPoll(signal?: AbortSignal) {
     return async function poll<T, R>(request: () => Promise<T>, extract: (value: T) => R | null | undefined | false, options?: PollOptions): Promise<R> {
         const intervalMs = options?.intervalMs ?? 2500;
-        const deadline = performance.now() + Math.min(options?.timeoutMs ?? 600000, 600000);
+        const deadline = performance.now() + (options?.timeoutMs ?? Number.POSITIVE_INFINITY);
         for (;;) {
             if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
             const result = extract(await request());
@@ -45,7 +49,9 @@ function rawUrl(baseUrl: string, url: string) {
 
 function createRequest(config: AiConfig, options?: ScriptRequestOptions) {
     return async (requestConfig: AxiosRequestConfig & { url: string }) => {
-        const response = await axios.request({ ...requestConfig, url: rawUrl(config.baseUrl, requestConfig.url), signal: options?.signal });
+        const url = rawUrl(config.baseUrl, requestConfig.url);
+        options?.onRequest?.({ method: (requestConfig.method || "GET").toUpperCase(), url, body: requestConfig.data, params: requestConfig.params, headers: requestConfig.headers });
+        const response = await axios.request({ ...requestConfig, url, signal: options?.signal });
         return response.data;
     };
 }
@@ -53,12 +59,15 @@ function createRequest(config: AiConfig, options?: ScriptRequestOptions) {
 function createHttp(config: AiConfig, options?: ScriptRequestOptions) {
     const run = async (method: "get" | "post", path: string, data?: unknown, requestOptions?: AxiosRequestConfig) => {
         const form = typeof FormData !== "undefined" && data instanceof FormData;
+        const url = /^https?:/i.test(path) ? path : buildApiUrl(config.baseUrl, path.startsWith("/") ? path : `/${path}`);
+        const headers = { Authorization: `Bearer ${config.apiKey}`, ...(method === "post" && data !== undefined && !form ? { "Content-Type": "application/json" } : {}), ...requestOptions?.headers };
+        options?.onRequest?.({ method: method.toUpperCase(), url, body: method === "post" ? data : undefined, params: requestOptions?.params, headers });
         const response = await axios.request({
             ...requestOptions,
             method,
-            url: /^https?:/i.test(path) ? path : buildApiUrl(config.baseUrl, path.startsWith("/") ? path : `/${path}`),
+            url,
             data: method === "post" ? data : undefined,
-            headers: { Authorization: `Bearer ${config.apiKey}`, ...(method === "post" && data !== undefined && !form ? { "Content-Type": "application/json" } : {}), ...requestOptions?.headers },
+            headers,
             signal: options?.signal,
         });
         return response.data;
@@ -71,15 +80,15 @@ function createHttp(config: AiConfig, options?: ScriptRequestOptions) {
 }
 
 export async function runModelScript<T = unknown>(args: RunModelScriptArgs): Promise<T> {
-    const request = createRequest(args.config, { signal: args.signal });
-    const http = createHttp(args.config, { signal: args.signal });
+    const request = createRequest(args.config, { signal: args.signal, onRequest: args.onRequest });
+    const http = createHttp(args.config, { signal: args.signal, onRequest: args.onRequest });
     const poll = createPoll(args.signal);
     const runner = new Function(
-        "prompt", "images", "params", "model", "baseUrl", "apiKey", "http", "request", "poll", "sleep", "signal",
+        "prompt", "images", "params", "model", "baseUrl", "apiKey", "http", "request", "poll", "sleep", "signal", "videos", "audios",
         `"use strict"; return (async () => {\n${args.script}\n})();`,
     ) as (...values: unknown[]) => Promise<T>;
     try {
-        return await runner(args.prompt, args.images || [], args.params || {}, args.config.model, args.config.baseUrl, args.config.apiKey, http, request, poll, (ms: number) => sleep(ms, args.signal), args.signal);
+        return await runner(args.prompt, args.images || [], args.params || {}, args.config.model, args.config.baseUrl, args.config.apiKey, http, request, poll, (ms: number) => sleep(ms, args.signal), args.signal, args.videos || [], args.audios || []);
     } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") throw error;
         const message = error instanceof Error ? error.message : String(error);
@@ -105,7 +114,7 @@ export const MODEL_SCRIPT_TEMPLATES = {
 if (!images.length) {
   const data = await http.post("/images/generations", {
     model, prompt, n: params.count, size: params.size, quality: params.quality,
-    response_format: "b64_json",
+    ...(params.moderation ? { moderation: params.moderation } : {}),
   });
   return (data.data || []).map((item) => item.b64_json ? \`data:image/png;base64,\${item.b64_json}\` : item.url);
 }
@@ -113,19 +122,23 @@ const form = new FormData();
 form.set("model", model);
 form.set("prompt", prompt);
 form.set("n", String(params.count));
-form.set("response_format", "b64_json");
-for (const dataUrl of images) form.append("image", await (await fetch(dataUrl)).blob(), "reference.png");
+if (params.moderation) form.set("moderation", params.moderation);
+for (const dataUrl of images) form.append(images.length > 1 ? "image[]" : "image", await (await fetch(dataUrl)).blob(), "reference.png");
 const data = await http.post("/images/edits", form);
 return (data.data || []).map((item) => item.b64_json ? \`data:image/png;base64,\${item.b64_json}\` : item.url);`,
-    video: `// 脚本内完成创建和轮询，最后返回视频 URL 或 { url }。
+    video: `// 首次返回 { id }，查询时通过 params.taskId 获取原任务，支持刷新后续查。
+// images / videos / audios 分别为参考图片、视频、音频 URL 数组；按渠道文档添加到创建请求。
+if (params.taskId) {
+  const state = await http.get(\`/videos/\${encodeURIComponent(params.taskId)}\`);
+  if (state.status === "completed" && !state.url && !state.video_url) {
+    const response = await request({ url: http.url(\`/videos/\${encodeURIComponent(params.taskId)}/content\`), headers: { Authorization: \`Bearer \${apiKey}\` }, responseType: "blob" });
+    return { blob: response };
+  }
+  return state;
+}
 const task = await http.post("/videos", {
   model, prompt, seconds: params.seconds, size: params.size,
   resolution_name: params.resolution,
 });
-if (task.url || task.video_url) return { url: task.url || task.video_url };
-return await poll(
-  () => http.get(\`/videos/\${task.id}\`),
-  (state) => state.url || state.video_url ? { url: state.url || state.video_url } : null,
-  { intervalMs: 2500, timeoutMs: 600000 },
-);`,
+return task.url || task.video_url ? { url: task.url || task.video_url } : { id: task.id };`,
 } as const;

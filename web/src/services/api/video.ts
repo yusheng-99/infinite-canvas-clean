@@ -2,7 +2,7 @@ import axios from "axios";
 import { nanoid } from "nanoid";
 
 import { dataUrlToFile } from "@/lib/image-utils";
-import { isRay314VideoModel, normalizeRay314Duration, normalizeRay314Resolution, normalizeRay314Size } from "@/lib/ray314-video";
+import { isRay314VideoModel, normalizeRay314Duration, normalizeRay314Ratio, normalizeRay314Resolution, normalizeRay314Size } from "@/lib/ray314-video";
 import { getMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildSeedancePromptText, isSeedanceVideoConfig, normalizeSeedanceDuration, normalizeSeedanceRatio, normalizeSeedanceResolution, seedanceVideoReferenceError, SEEDANCE_REFERENCE_LIMITS } from "@/lib/seedance-video";
@@ -10,6 +10,7 @@ import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelSc
 import { runModelScript } from "./model-script";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
+import { BuiltinRequestError, builtinTaskStates, internalRequest } from "./builtin";
 
 type VideoResponse = { id: string; status?: string; error?: { message?: string }; url?: string; result_url?: string; video_url?: string; content?: { video_url?: string; url?: string } | null };
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
@@ -23,10 +24,10 @@ type SeedanceTask = {
     video_url?: string;
 };
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: { message?: string } };
-type RequestOptions = { signal?: AbortSignal };
+type RequestOptions = { signal?: AbortSignal; onTask?: (task: VideoGenerationTask) => void | Promise<void> };
 
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string };
-export type VideoGenerationTask = { id: string; provider: "openai" | "seedance" | "chatgpt2api" | "script"; model: string; url?: string };
+export type VideoGenerationTask = { id: string; provider: "openai" | "seedance" | "chatgpt2api" | "script" | "builtin"; model: string; url?: string; baseUrl?: string; remote?: boolean };
 export type VideoGenerationTaskState = { status: "pending" } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string };
 
 const scriptVideoResults = new Map<string, VideoGenerationResult>();
@@ -44,13 +45,19 @@ function aiHeaders(config: AiConfig, contentType?: string) {
 
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], videoReferences: ReferenceVideo[] = [], audioReferences: ReferenceAudio[] = [], options?: RequestOptions): Promise<VideoGenerationResult> {
     const task = await createVideoGenerationTask(config, prompt, references, videoReferences, audioReferences, options);
+    if (task.provider !== "builtin" && (task.provider !== "script" || task.remote)) await options?.onTask?.(task);
+    return waitForVideoGenerationTask(config, task, options);
+}
+
+export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
+    if (task.provider === "builtin") await resumeBuiltinVideo(task, options?.signal);
     const delayMs = task.provider === "seedance" ? 5000 : 2500;
     const maxAttempts = task.provider === "seedance" ? 120 : 240;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const state = await pollVideoGenerationTask(config, task, options);
         if (state.status === "completed") return state.result;
-        if (state.status === "failed") throw new Error(state.error);
+        if (state.status === "failed") throw new Error(state.error, { cause: "video_task_failed" });
         if (attempt === maxAttempts - 1) throw new Error(`${task.provider === "seedance" ? "Seedance " : ""}视频生成超时，请稍后重试`);
         await delay(delayMs, options?.signal);
     }
@@ -60,6 +67,27 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
 export async function createVideoGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], videoReferences: ReferenceVideo[] = [], audioReferences: ReferenceAudio[] = [], options?: RequestOptions): Promise<VideoGenerationTask> {
     const selectedModel = (config.model || config.videoModel).trim();
     const requestConfig = resolveModelRequestConfig(config, selectedModel);
+    if (requestConfig.builtinSource) {
+        if (requestConfig.builtinSource !== "adobe") throw new Error("当前内置渠道不支持视频");
+        if (references.length > 2 || videoReferences.length || audioReferences.length) throw new Error("当前内置 Adobe 视频最多使用两张参考图，不接收参考视频或音频");
+        const images = await Promise.all(references.map(imageToDataUrl));
+        const ray = isRay314VideoModel(requestConfig.model);
+        const seedance = requestConfig.model.toLowerCase().startsWith("firefly-seedance2");
+        const aspectRatio = ray ? normalizeRay314Ratio(config.size) : seedance ? normalizeSeedanceRatio(config.size) : !config.size || config.size === "auto" ? "16:9" : config.size.includes(":") ? config.size : pixelAspectRatio(config.size);
+        const seconds = ray ? normalizeRay314Duration(config.videoSeconds) : seedance ? Math.max(4, normalizeSeedanceDuration(config.videoSeconds)) : Number(config.videoSeconds) || 6;
+        options?.signal?.throwIfAborted();
+        const task: VideoGenerationTask = { id: nanoid(), provider: "builtin", model: selectedModel, baseUrl: "/api/internal" };
+        await options?.onTask?.(task);
+        try {
+            await internalRequest("/videos", { method: "POST", body: JSON.stringify({ client_task_id: task.id, source: "adobe", model: requestConfig.model, prompt, seconds, aspect_ratio: aspectRatio, resolution: normalizeVideoResolution(config.vquality), generate_audio: boolConfig(config.videoGenerateAudio, true), images }), signal: options?.signal });
+        } catch (error) {
+            if (options?.signal?.aborted) throw error;
+            if (error instanceof BuiltinRequestError && [400, 401, 403, 413, 422].includes(error.status)) throw new Error(error.message, { cause: "video_task_failed" });
+            // Keep the original ID if submission acknowledgement was lost.
+            if ((await builtinTaskStates([task.id], options?.signal)).missing_ids.length) throw error;
+        }
+        return task;
+    }
     const script = resolveModelScript(config, selectedModel);
     if (script) return createScriptVideoTask(requestConfig, selectedModel, script, prompt, references, videoReferences, audioReferences, options);
     assertVideoConfig(requestConfig, requestConfig.model);
@@ -74,29 +102,59 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
 }
 
 export async function pollVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
+    const requestConfig = resolveModelRequestConfig(config, task.model);
+    if (task.provider === "builtin") {
+        const response = await builtinTaskStates([task.id], options?.signal);
+        const state = response.items[0];
+        if (!state) throw new Error("原视频任务尚未确认，请核对调用日志；保留原编号，不会重新提交");
+        if (state.status === "success") return { status: "completed", result: { url: state.data?.[0]?.url, mimeType: "video/mp4" } };
+        if (state.status === "error") return { status: "failed", error: state.error || "视频生成失败" };
+        if (state.status === "interrupted") throw new Error(`${state.error || "任务中断"}；请继续查询原任务，不会重新提交`);
+        return { status: "pending" };
+    }
+    if (task.baseUrl && task.baseUrl.replace(/\/+$/, "") !== requestConfig.baseUrl.replace(/\/+$/, "")) throw new Error("原视频任务的渠道地址已改变，请恢复原渠道后查询");
     if (task.provider === "script") {
+        if (task.remote) {
+            const script = resolveModelScript(config, task.model);
+            if (!script) throw new Error("原视频任务的调用脚本已移除，请恢复后查询");
+            const result = await runModelScript({ script, config: requestConfig, prompt: "", params: { taskId: task.id }, signal: options?.signal });
+            if (result && typeof result === "object" && "status" in result) {
+                const state = result as VideoResponse;
+                if (["failed", "cancelled", "expired"].includes(state.status || "")) return { status: "failed", error: state.error?.message || "视频生成失败" };
+                if (!scriptVideoUrl(result as Record<string, unknown>) && !["completed", "succeeded"].includes(state.status || "") && !("blob" in result)) return { status: "pending" };
+            }
+            return { status: "completed", result: normalizeScriptVideoResult(result) };
+        }
         const result = scriptVideoResults.get(task.id);
         if (!result) return { status: "failed", error: "自定义调用结果已失效，请重新生成" };
         scriptVideoResults.delete(task.id);
         return { status: "completed", result };
     }
-    const requestConfig = resolveModelRequestConfig(config, task.model);
     assertVideoConfig(requestConfig, requestConfig.model);
     if (task.provider === "chatgpt2api") return task.url ? { status: "completed", result: await videoResultFromUrl(task.url, options) } : { status: "failed", error: "视频接口没有返回地址" };
     return task.provider === "seedance" ? pollSeedanceTask(requestConfig, task, options) : pollOpenAIVideoTask(requestConfig, task, options);
+}
+
+export async function resumeBuiltinVideo(task: VideoGenerationTask, signal?: AbortSignal) {
+    if (task.provider !== "builtin") return;
+    const state = (await builtinTaskStates([task.id], signal)).items[0];
+    if (state?.status === "interrupted" && state.resumable) await internalRequest(`/tasks/${encodeURIComponent(task.id)}/resume`, { method: "POST", signal });
 }
 
 async function createScriptVideoTask(config: AiConfig, model: string, script: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], options?: RequestOptions): Promise<VideoGenerationTask> {
     if (!config.model.trim()) throw new Error("请先配置视频模型");
     if (!config.baseUrl.trim()) throw new Error("请先配置 Base URL");
     if (!config.apiKey.trim()) throw new Error("请先配置 API Key");
-    if (videoReferences.length || audioReferences.length) throw new Error("自定义视频调用脚本暂不支持参考视频或参考音频");
     const images = await Promise.all(references.map((image) => imageToDataUrl(image)));
-    const result = normalizeScriptVideoResult(await runModelScript({
+    const videos = await Promise.all(videoReferences.map(resolveSeedanceVideoUrl));
+    const audios = await Promise.all(audioReferences.map(resolveSeedanceAudioUrl));
+    const value = await runModelScript({
         script,
         config,
         prompt,
         images,
+        videos,
+        audios,
         params: {
             seconds: normalizeVideoSeconds(config.videoSeconds),
             size: normalizeVideoSize(config.size),
@@ -106,7 +164,9 @@ async function createScriptVideoTask(config: AiConfig, model: string, script: st
             watermark: boolConfig(config.videoWatermark, false),
         },
         signal: options?.signal,
-    }));
+    });
+    if (value && typeof value === "object" && "id" in value && typeof value.id === "string" && value.id && !("blob" in value) && !scriptVideoUrl(value as Record<string, unknown>)) return { id: value.id, provider: "script", model, remote: true, baseUrl: config.baseUrl };
+    const result = normalizeScriptVideoResult(value);
     const id = nanoid();
     scriptVideoResults.set(id, result);
     return { id, provider: "script", model };
@@ -118,10 +178,14 @@ function normalizeScriptVideoResult(result: unknown): VideoGenerationResult {
     if (result && typeof result === "object") {
         const value = result as Record<string, unknown>;
         if (value.blob instanceof Blob) return { blob: value.blob };
-        const url = [value.url, value.video_url, value.result_url].find((item) => typeof item === "string" && item) as string | undefined;
+        const url = scriptVideoUrl(value);
         if (url) return { url, mimeType: "video/mp4" };
     }
     throw new Error("自定义调用脚本没有返回视频");
+}
+
+function scriptVideoUrl(value: Record<string, unknown>) {
+    return [value.url, value.video_url, value.result_url, videoResultUrl(value as VideoResponse)].find((url): url is string => typeof url === "string" && Boolean(url));
 }
 
 export async function storeGeneratedVideo(result: VideoGenerationResult): Promise<UploadedFile> {
@@ -130,6 +194,7 @@ export async function storeGeneratedVideo(result: VideoGenerationResult): Promis
         try {
             return await uploadMediaFile(result.url, "video");
         } catch {
+            if (result.url.startsWith("/api/internal/")) throw new Error("读取内置视频失败，请检查服务后继续查询原任务");
             return { url: result.url, storageKey: "", bytes: 0, mimeType: result.mimeType || "video/mp4" };
         }
     }
@@ -152,7 +217,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     try {
         const created = unwrapVideoResponse((await axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config), signal: options?.signal })).data);
         if (!created.id) throw new Error("视频接口没有返回任务 ID");
-        return { id: created.id, provider: "openai", model };
+        return { id: created.id, provider: "openai", model, baseUrl: config.baseUrl };
     } catch (error) {
         throw new Error(readAxiosError(error, "视频任务创建失败"));
     }
@@ -160,11 +225,11 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
 
 async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
     try {
-        const video = unwrapVideoResponse((await axios.get<ApiVideoResponse>(aiApiUrl(config, `/videos/${task.id}`), { headers: aiHeaders(config), signal: options?.signal })).data);
+        const video = unwrapVideoResponse((await axios.get<ApiVideoResponse>(aiApiUrl(config, `/videos/${encodeURIComponent(task.id)}`), { headers: aiHeaders(config), signal: options?.signal })).data);
         const url = videoResultUrl(video);
         if (url) return { status: "completed", result: await videoResultFromUrl(url, options) };
         if (video.status === "completed") {
-            const content = await axios.get<Blob>(aiApiUrl(config, `/videos/${task.id}/content`), { headers: aiHeaders(config), responseType: "blob", signal: options?.signal });
+            const content = await axios.get<Blob>(aiApiUrl(config, `/videos/${encodeURIComponent(task.id)}/content`), { headers: aiHeaders(config), responseType: "blob", signal: options?.signal });
             await assertVideoBlob(content.data);
             return { status: "completed", result: { blob: content.data } };
         }
@@ -196,7 +261,7 @@ async function createSeedanceTask(config: AiConfig, model: string, prompt: strin
     try {
         const created = unwrapSeedanceTask((await axios.post<ApiEnvelope<SeedanceTask>>(seedanceApiUrl(config), payload, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data);
         if (!created.id) throw new Error("Seedance 接口没有返回任务 ID");
-        return { id: created.id, provider: "seedance", model };
+        return { id: created.id, provider: "seedance", model, baseUrl: config.baseUrl };
     } catch (error) {
         throw new Error(readAxiosError(error, "Seedance 任务创建失败"));
     }
@@ -266,6 +331,7 @@ async function resolveSeedanceImageUrl(config: AiConfig, image: ReferenceImage) 
 }
 
 async function resolveSeedanceVideoUrl(video: ReferenceVideo) {
+    if (video.url.startsWith("data:")) return video.url;
     if (isPublicMediaUrl(video.url) || video.url.startsWith("asset://")) return video.url;
     let blob: Blob | null = null;
     if (video.storageKey) blob = await getMediaBlob(video.storageKey);
@@ -275,6 +341,7 @@ async function resolveSeedanceVideoUrl(video: ReferenceVideo) {
 }
 
 async function resolveSeedanceAudioUrl(audio: ReferenceAudio) {
+    if (audio.url.startsWith("data:")) return audio.url;
     if (isPublicMediaUrl(audio.url) || audio.url.startsWith("asset://")) return audio.url;
     let blob: Blob | null = null;
     if (audio.storageKey) blob = await getMediaBlob(audio.storageKey);
@@ -304,6 +371,14 @@ function assertVideoConfig(config: AiConfig, model: string) {
 function normalizeVideoSeconds(value: string) {
     const seconds = Math.floor(Number(value) || 6);
     return String(Math.max(1, Math.min(20, seconds)));
+}
+
+function pixelAspectRatio(value: string) {
+    const [width, height] = value.split("x").map(Number);
+    const gcd = (a: number, b: number): number => b ? gcd(b, a % b) : a;
+    if (!width || !height) throw new Error("视频尺寸格式不正确");
+    const divisor = gcd(width, height);
+    return `${width / divisor}:${height / divisor}`;
 }
 
 function normalizeVideoSize(value: string) {

@@ -1,3 +1,6 @@
+import type { VideoGenerationTask } from "@/services/api/video";
+import type { BuiltinImageTask } from "@/services/api/builtin";
+
 export type Position = {
     x: number;
     y: number;
@@ -33,9 +36,13 @@ export type CanvasNodeMetadata = {
     generationType?: CanvasImageGenerationType;
     model?: string;
     size?: string;
+    imageResolution?: string;
     quality?: string;
     background?: string;
     count?: number;
+    textCount?: number;
+    videoTask?: VideoGenerationTask;
+    imageTask?: BuiltinImageTask;
     seconds?: string;
     vquality?: string;
     generateAudio?: string;
