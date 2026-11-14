@@ -97,7 +97,7 @@ function PreviewGrid({ urls }: { urls: string[] }) {
     const count = displayUrls.length;
 
     if (count === 0) {
-        return <div className="size-full bg-[radial-gradient(circle_at_2px_2px,rgba(37,99,235,.12)_1px,transparent_0)] bg-[size:14px_14px]" />;
+        return <div className="size-full bg-[radial-gradient(circle_at_2px_2px,rgba(31,90,224,.14)_1px,transparent_0)] bg-[size:14px_14px]" />;
     }
 
     const gridColsClass = count === 1 ? "grid-cols-1" : count === 2 ? "grid-cols-2" : "grid-cols-3";
@@ -124,7 +124,7 @@ function ListAvatarImage({ urls }: { urls: string[] }) {
     const currentUrl = urls[index];
 
     if (failed || !currentUrl) {
-        return <div className="size-full bg-[radial-gradient(circle_at_1px_1px,rgba(37,99,235,.15)_1px,transparent_0)] bg-[size:10px_10px]" />;
+        return <div className="size-full bg-[radial-gradient(circle_at_1px_1px,rgba(31,90,224,.15)_1px,transparent_0)] bg-[size:10px_10px]" />;
     }
 
     return (
@@ -186,7 +186,7 @@ export function CanvasProjectCard({
     if (viewMode === "list") {
         return (
             <article
-                className="hover-float-card group relative flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-border/70 bg-card p-4 hover:border-primary/40 hover:bg-muted/30 hover:shadow-md"
+                className="studio-card-hover group relative flex cursor-pointer items-center justify-between gap-4 p-4"
                 onClick={() => !editing && open()}
             >
                 <div className="flex min-w-0 items-center gap-4">
@@ -242,67 +242,59 @@ export function CanvasProjectCard({
 
     return (
         <article
-            className="hover-float-card group relative flex min-h-[220px] cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-border/70 bg-card p-5 shadow-sm hover:border-primary/40 hover:shadow-lg"
+            className="studio-card-hover group relative flex cursor-pointer flex-col overflow-hidden"
             onClick={() => !editing && open()}
         >
-            {/* Background preview grid */}
-            <div className="absolute inset-0 pointer-events-none overflow-hidden opacity-20 transition-opacity duration-300 group-hover:opacity-30">
+            <div className="relative h-36 overflow-hidden border-b border-border bg-secondary/70">
                 <PreviewGrid urls={previewImages} />
-            </div>
-
-            <div className="relative z-10 flex items-start justify-between gap-3">
-                <input
-                    type="checkbox"
-                    checked={selected}
+                <div className="absolute left-3 top-3 z-10">
+                    <input
+                        type="checkbox"
+                        checked={selected}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={(event) => toggleSelected(project.id, event.target.checked)}
+                        className="size-4 cursor-pointer accent-primary"
+                        aria-label={`选择 ${project.title}`}
+                    />
+                </div>
+                <div
+                    className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-lg border border-border/70 bg-card/90 p-0.5 opacity-0 backdrop-blur-md transition-opacity group-hover:opacity-100"
                     onClick={(event) => event.stopPropagation()}
-                    onChange={(event) => toggleSelected(project.id, event.target.checked)}
-                    className="mt-1 size-4 accent-primary"
-                    aria-label={`选择 ${project.title}`}
-                />
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity" onClick={(event) => event.stopPropagation()}>
+                >
                     {editing ? (
                         <>
-                            <Button type="text" size="small" shape="circle" icon={<Check className="size-4 text-emerald-600" />} onClick={saveTitle} aria-label="保存" />
-                            <Button type="text" size="small" shape="circle" icon={<X className="size-4" />} onClick={stopEditing} aria-label="取消" />
+                            <Button type="text" size="small" icon={<Check className="size-3.5 text-emerald-500" />} onClick={saveTitle} aria-label="保存" />
+                            <Button type="text" size="small" icon={<X className="size-3.5" />} onClick={stopEditing} aria-label="取消" />
                         </>
                     ) : (
                         <>
-                            <Button type="text" size="small" shape="circle" icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects([project], project.title || "无限画布")} aria-label="导出" />
-                            <Button type="text" size="small" shape="circle" icon={<Pencil className="size-4" />} onClick={() => startEditing(project.id, project.title)} aria-label="重命名" />
-                            <Button type="text" size="small" shape="circle" icon={<Trash2 className="size-4 text-destructive/80" />} onClick={() => setDeleteIds([project.id])} aria-label="删除" />
+                            <Button type="text" size="small" icon={<Download className="size-3.5" />} onClick={() => void exportCanvasProjects([project], project.title || "无限画布")} aria-label="导出" />
+                            <Button type="text" size="small" icon={<Pencil className="size-3.5" />} onClick={() => startEditing(project.id, project.title)} aria-label="重命名" />
+                            <Button type="text" size="small" icon={<Trash2 className="size-3.5 text-destructive" />} onClick={() => setDeleteIds([project.id])} aria-label="删除" />
                         </>
                     )}
                 </div>
             </div>
 
-            <div className="relative z-10 mt-10">
-                {editing ? (
-                    <Input
-                        value={editingTitle}
-                        onClick={(event) => event.stopPropagation()}
-                        onChange={(event) => setEditingTitle(event.target.value)}
-                        onKeyDown={(event) => !event.nativeEvent.isComposing && event.key === "Enter" && saveTitle()}
-                        autoFocus
-                    />
-                ) : (
-                    <button
-                        type="button"
-                        className="min-w-0 cursor-pointer text-left w-full group/btn"
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            open();
-                        }}
-                    >
-                        <h2 className="truncate text-xl font-semibold tracking-tight group-hover/btn:text-primary transition-colors">{project.title}</h2>
-                        <p className="mt-1.5 text-xs text-muted-foreground">
-                            {project.nodes.length} 个节点 · {project.connections.length} 条连线
-                        </p>
-                    </button>
-                )}
-            </div>
-
-            <div className="relative z-10 mt-4 flex items-center justify-between border-t border-border/40 pt-3 text-xs text-muted-foreground">
-                <span>更新于 {new Date(project.updatedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+            <div className="flex flex-1 flex-col justify-between p-4">
+                <div>
+                    {editing ? (
+                        <Input
+                            size="small"
+                            value={editingTitle}
+                            onClick={(event) => event.stopPropagation()}
+                            onChange={(event) => setEditingTitle(event.target.value)}
+                            onKeyDown={(event) => !event.nativeEvent.isComposing && event.key === "Enter" && saveTitle()}
+                            autoFocus
+                        />
+                    ) : (
+                        <h2 className="truncate text-base font-semibold tracking-tight text-foreground transition-colors group-hover:text-primary">{project.title}</h2>
+                    )}
+                </div>
+                <div className="mt-3 flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+                    <span>{project.nodes.length} 节点 · {project.connections.length} 连线</span>
+                    <span>{new Date(project.updatedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+                </div>
             </div>
         </article>
     );

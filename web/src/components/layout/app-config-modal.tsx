@@ -266,7 +266,7 @@ export function AppConfigModal() {
             title={
                 <div>
                     <div className="text-lg font-semibold">配置与用户偏好</div>
-                    <div className="mt-1 text-xs font-normal text-stone-500">渠道聚合、模型选择和同步偏好</div>
+                    <div className="mt-1 text-xs font-normal text-muted-foreground">渠道聚合、模型选择和同步偏好</div>
                 </div>
             }
             open={isConfigOpen}
@@ -290,7 +290,7 @@ export function AppConfigModal() {
                         label: "渠道",
                         children: (
                             <Form layout="vertical" requiredMark={false}>
-                                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-stone-200 p-3 dark:border-stone-800">
+                                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-secondary/35 p-3">
                                     <div className="min-w-0 flex-1">
                                         <div className="flex w-fit max-w-full flex-wrap items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-100">
                                             <CircleAlert className="size-3.5 shrink-0" />
@@ -312,16 +312,16 @@ export function AppConfigModal() {
                                 </div>
                                 <div className="space-y-3">
                                     {config.channels.map((channel) => channel.builtinSource ? (
-                                        <section key={channel.id} className="flex items-center justify-between gap-3 rounded-lg p-3">
-                                            <div><div className="text-sm font-semibold">{channel.name}</div><div className="mt-1 text-xs opacity-60">后端账号池 · {channel.models.length} 个模型</div></div>
+                                        <section key={channel.id} className="flex items-center justify-between gap-3 rounded-xl border border-border bg-secondary/45 p-3.5">
+                                            <div><div className="text-sm font-semibold">{channel.name}</div><div className="mt-1 text-xs text-muted-foreground">后端账号池 · {channel.models.length} 个模型</div></div>
                                             <Button size="small" onClick={() => setActiveTab("builtin")}>管理账号</Button>
                                         </section>
                                     ) : (
-                                        <section key={channel.id} className="rounded-lg border border-stone-200 p-3 dark:border-stone-800">
+                                        <section key={channel.id} className="rounded-xl border border-border bg-card p-3.5">
                                             <div className="mb-3 flex items-center justify-between gap-3">
                                                 <div className="min-w-0">
                                                     <div className="truncate text-sm font-semibold">{channel.name || "未命名渠道"}</div>
-                                                    <div className="mt-1 text-xs text-stone-500">
+                                                    <div className="mt-1 text-xs text-muted-foreground">
                                                         {apiFormatLabel(channel.apiFormat)} · 已保存 {channel.models.length} 个模型
                                                     </div>
                                                 </div>
@@ -368,9 +368,9 @@ export function AppConfigModal() {
                         label: "模型",
                         children: (
                             <Form layout="vertical" requiredMark={false}>
-                                <div className="mb-4 rounded-lg border border-stone-200 p-3 dark:border-stone-800">
+                                <div className="mb-4 rounded-xl border border-border bg-secondary/35 p-3.5">
                                     <div className="text-sm font-semibold">默认模型和可选项</div>
-                                    <div className="mt-1 text-xs leading-5 text-stone-500">可选项决定各处下拉框展示哪些模型；同名模型会以括号里的渠道名区分。</div>
+                                    <div className="mt-1 text-xs leading-5 text-muted-foreground">可选项决定各处下拉框展示哪些模型；同名模型会以括号里的渠道名区分。</div>
                                 </div>
                                 <div className="grid gap-4 md:grid-cols-2">
                                     {modelGroups.map((group) => (
@@ -505,16 +505,16 @@ export function AppConfigModal() {
                         label: "WebDAV",
                         children: (
                             <Form layout="vertical" requiredMark={false}>
-                                <section className="rounded-lg border border-stone-200 p-3 dark:border-stone-800">
+                                <section className="rounded-xl border border-border bg-card p-4">
                                     <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
                                         <div>
                                             <div className="flex items-center gap-2 text-sm font-semibold">
                                                 <Cloud className="size-4" />
                                                 WebDAV 同步
                                             </div>
-                                            <div className="mt-1 text-xs text-stone-500">同步画布、我的素材、生成记录和本地媒体文件，不包含 AI API Key；需要 WebDAV 服务允许浏览器跨域访问。</div>
+                                            <div className="mt-1 text-xs text-muted-foreground">同步画布、我的素材、生成记录和本地媒体文件，不包含 AI API Key；需要 WebDAV 服务允许浏览器跨域访问。</div>
                                         </div>
-                                        <div className="text-xs text-stone-500">{webdav.lastSyncedAt ? `上次同步 ${formatWebdavTime(webdav.lastSyncedAt)}` : "尚未同步"}</div>
+                                        <div className="text-xs text-muted-foreground tabular-nums">{webdav.lastSyncedAt ? `上次同步 ${formatWebdavTime(webdav.lastSyncedAt)}` : "尚未同步"}</div>
                                     </div>
                                     <div className="grid gap-4 md:grid-cols-2">
                                         <Form.Item label="连接方式" className="mb-4 md:col-span-2">
@@ -545,7 +545,7 @@ export function AppConfigModal() {
                                         <Button type="primary" icon={<RefreshCw className="size-4" />} disabled={!webdavReady || testingWebdav} loading={syncingWebdav} onClick={() => void syncWebdav()}>
                                             {syncingWebdav ? "同步中" : "立即同步"}
                                         </Button>
-                                        {webdavSyncStatus ? <span className="text-xs text-stone-500">{webdavSyncStatus}</span> : null}
+                                        {webdavSyncStatus ? <span className="text-xs text-muted-foreground">{webdavSyncStatus}</span> : null}
                                     </div>
                                     {syncingWebdav || webdavSyncStatus ? <WebdavProgressGrid progress={webdavDomainProgress} /> : null}
                                 </section>
@@ -647,10 +647,10 @@ function WebdavProgressGrid({ progress }: { progress: Record<AppSyncDomainKey, W
                 const item = progress[key];
                 const count = item.total ? `${item.current || 0}/${item.total}` : "";
                 return (
-                    <div key={key} className="rounded-md border border-stone-200 px-3 py-2 dark:border-stone-800">
+                    <div key={key} className="rounded-lg border border-border bg-secondary/35 px-3 py-2">
                         <div className="mb-1 flex min-w-0 items-center justify-between gap-3 text-xs">
-                            <span className="shrink-0 font-medium text-stone-700 dark:text-stone-200">{item.label}</span>
-                            <span className="min-w-0 truncate text-right text-stone-500">
+                            <span className="shrink-0 font-medium text-foreground">{item.label}</span>
+                            <span className="min-w-0 truncate text-right text-muted-foreground tabular-nums">
                                 {item.stage}
                                 {count ? ` · ${count}` : ""}
                             </span>

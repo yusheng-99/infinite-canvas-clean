@@ -50,73 +50,73 @@
 
 :root {
     --radius: 0.75rem;
-    --shell: #e8ecf4;
-    --border: #dce2ec;
-    --ring: #4c63d2;
-    --background: #f5f7fb;
-    --foreground: #172033;
+    --shell: #e9ecef;
+    --border: #dfe3ea;
+    --ring: #1f5ae0;
+    --background: #f6f7f9;
+    --foreground: #12151c;
     --card: #ffffff;
-    --card-foreground: #172033;
+    --card-foreground: #12151c;
     --popover: #ffffff;
-    --popover-foreground: #172033;
-    --primary: #4c63d2;
+    --popover-foreground: #12151c;
+    --primary: #1f5ae0;
     --primary-foreground: #ffffff;
-    --secondary: #edf1f7;
-    --secondary-foreground: #263248;
-    --muted: #edf1f7;
-    --muted-foreground: #68738a;
-    --accent: #e8ecfb;
-    --accent-foreground: #3f52b5;
+    --secondary: #eff1f4;
+    --secondary-foreground: #222834;
+    --muted: #eff1f4;
+    --muted-foreground: #667085;
+    --accent: #edf2ff;
+    --accent-foreground: #1847b8;
     --destructive: #d15767;
-    --input: #d8dfeb;
-    --chart-1: #4c63d2;
+    --input: #d5dae3;
+    --chart-1: #1f5ae0;
     --chart-2: #0ea5e9;
     --chart-3: #64748b;
     --chart-4: #8b5cf6;
-    --chart-5: #f97316;
+    --chart-5: #d97706;
     --sidebar: #ffffff;
-    --sidebar-foreground: #172033;
-    --sidebar-primary: #4c63d2;
+    --sidebar-foreground: #12151c;
+    --sidebar-primary: #1f5ae0;
     --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #eef1fc;
-    --sidebar-accent-foreground: #3f52b5;
-    --sidebar-border: #dce2ec;
-    --sidebar-ring: #4c63d2;
+    --sidebar-accent: #edf2ff;
+    --sidebar-accent-foreground: #1847b8;
+    --sidebar-border: #dfe3ea;
+    --sidebar-ring: #1f5ae0;
 }
 
 .dark {
-    --shell: #07090f;
-    --background: #0d1119;
-    --foreground: #f3f6fb;
-    --border: #2b3445;
-    --ring: #8ea3f2;
-    --card: #151b26;
-    --card-foreground: #f3f6fb;
-    --popover: #191f2b;
-    --popover-foreground: #f3f6fb;
-    --primary: #8ea3f2;
-    --primary-foreground: #0b1220;
-    --secondary: #202938;
-    --secondary-foreground: #eef4ff;
-    --muted: #202938;
-    --muted-foreground: #99a6bb;
-    --accent: #273350;
-    --accent-foreground: #cdd8fb;
+    --shell: #0a0b0d;
+    --background: #111317;
+    --foreground: #f1f3f5;
+    --border: #272c36;
+    --ring: #4e80ff;
+    --card: #171a20;
+    --card-foreground: #f1f3f5;
+    --popover: #1d2129;
+    --popover-foreground: #f1f3f5;
+    --primary: #4e80ff;
+    --primary-foreground: #080b12;
+    --secondary: #1d2129;
+    --secondary-foreground: #eef2f6;
+    --muted: #1d2129;
+    --muted-foreground: #8c95a4;
+    --accent: #1e2942;
+    --accent-foreground: #b8ceff;
     --destructive: #e07686;
-    --input: #303a4d;
-    --chart-1: #8ea3f2;
+    --input: #2c323e;
+    --chart-1: #4e80ff;
     --chart-2: #38bdf8;
     --chart-3: #94a3b8;
     --chart-4: #a78bfa;
-    --chart-5: #fb923c;
-    --sidebar: #151b26;
-    --sidebar-foreground: #f3f6fb;
-    --sidebar-primary: #8ea3f2;
-    --sidebar-primary-foreground: #0b1220;
-    --sidebar-accent: #273350;
-    --sidebar-accent-foreground: #cdd8fb;
-    --sidebar-border: #2b3445;
-    --sidebar-ring: #8ea3f2;
+    --chart-5: #f59e0b;
+    --sidebar: #171a20;
+    --sidebar-foreground: #f1f3f5;
+    --sidebar-primary: #4e80ff;
+    --sidebar-primary-foreground: #080b12;
+    --sidebar-accent: #1e2942;
+    --sidebar-accent-foreground: #b8ceff;
+    --sidebar-border: #272c36;
+    --sidebar-ring: #4e80ff;
 }
 
 @layer base {
@@ -154,9 +154,6 @@
 @layer components {
     .app-shell {
         background-color: var(--shell);
-        background-image:
-            radial-gradient(circle at 12% -8%, color-mix(in srgb, var(--primary) 16%, transparent), transparent 28rem),
-            radial-gradient(circle at 105% 112%, color-mix(in srgb, var(--chart-4) 13%, transparent), transparent 32rem);
     }
 
     .app-main {
@@ -165,181 +162,59 @@
 
     @media (min-width: 768px) {
         .app-main {
-            border-radius: 20px;
-            border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-            box-shadow: 0 18px 48px rgb(15 23 42 / 0.1);
+            border-radius: 16px;
+            border: 1px solid var(--border);
+            box-shadow: 0 10px 30px rgb(15 23 42 / 0.05);
         }
 
         .dark .app-main {
-            border-color: color-mix(in srgb, var(--border) 60%, transparent);
-            box-shadow: 0 18px 48px rgb(0 0 0 / 0.45);
+            border-color: var(--border);
+            box-shadow: 0 16px 40px rgb(0 0 0 / 0.38);
         }
     }
 
     .app-page {
         @apply h-full overflow-auto bg-background text-foreground;
-        background-image: radial-gradient(circle at 18% -10%, color-mix(in srgb, var(--primary) 13%, transparent), transparent 32rem);
     }
 
     .app-page-container {
-        @apply mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8;
+        @apply mx-auto w-full max-w-[1640px] px-4 py-5 sm:px-6 sm:py-6 lg:px-8;
+    }
+
+    .studio-card {
+        @apply rounded-xl border border-border bg-card text-card-foreground transition-colors duration-200;
+    }
+
+    .studio-card-hover {
+        @apply rounded-xl border border-border bg-card text-card-foreground transition-all duration-200 hover:border-primary/45 hover:shadow-sm;
+    }
+
+    .studio-well {
+        @apply rounded-xl border border-border/80 bg-secondary/70;
     }
 
     .workspace-shell {
         @apply flex h-full flex-col overflow-hidden bg-background text-foreground;
-        background-image:
-            radial-gradient(circle at 72% -15%, color-mix(in srgb, var(--primary) 10%, transparent), transparent 34rem),
-            radial-gradient(circle, color-mix(in srgb, var(--border) 62%, transparent) 1px, transparent 1px);
-        background-size: auto, 24px 24px;
     }
 
     .workspace-panel {
-        @apply rounded-2xl border;
-        background: color-mix(in srgb, var(--card) 96%, transparent);
-        border-color: color-mix(in srgb, var(--border) 82%, transparent);
-        box-shadow: 0 1px 0 rgb(255 255 255 / 0.65) inset, 0 18px 55px rgb(43 54 74 / 0.07);
-        backdrop-filter: blur(18px);
-    }
-
-    .dark .workspace-panel {
-        box-shadow: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 22px 64px rgb(0 0 0 / 0.28);
+        @apply rounded-xl border border-border bg-card text-card-foreground;
     }
 
     .page-eyebrow {
-        @apply flex items-center gap-2 text-xs font-semibold tracking-[0.16em] text-primary;
+        @apply inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground;
     }
 
     .page-eyebrow::before {
         content: "";
-        width: 1.5rem;
-        height: 1px;
-        background: currentColor;
-    }
-
-
-    .hover-float-card {
-        transform: scale(1);
-        transform-origin: center center;
-        transition: transform 0.4s cubic-bezier(0.45, 0, 0.55, 1);
-        will-change: transform;
-        backface-visibility: hidden;
-    }
-
-    .hover-float-card:hover,
-    .hover-float-card.ant-card:hover,
-    .ant-card.hover-float-card:hover {
-        transform: scale(1.05);
-    }
-
-    .hover-float-card.ant-card,
-    .ant-card.hover-float-card {
-        transform: scale(1);
-        transform-origin: center center;
-        transition: transform 0.4s cubic-bezier(0.45, 0, 0.55, 1), box-shadow 0.4s cubic-bezier(0.45, 0, 0.55, 1);
-        will-change: transform;
-        backface-visibility: hidden;
-    }
-
-    .home-launch-card {
-        position: relative;
-        min-height: 220px;
-        height: 100%;
-        border-radius: 24px;
-        background: var(--card);
-        box-shadow: 0 0 0 1px color-mix(in srgb, var(--border) 40%, transparent);
-        transform: scale(1);
-        transform-origin: center center;
-        transition: transform 0.4s cubic-bezier(0.45, 0, 0.55, 1), box-shadow 0.4s cubic-bezier(0.45, 0, 0.55, 1);
-        will-change: transform;
-        backface-visibility: hidden;
-    }
-
-    .home-launch-card:hover {
-        transform: scale(1.05);
-        box-shadow:
-            0 0 0 1px color-mix(in srgb, var(--border) 55%, transparent),
-            0 28px 64px rgb(15 23 42 / 0.12);
-    }
-
-    .dark .home-launch-card:hover {
-        box-shadow:
-            0 0 0 1px color-mix(in srgb, var(--border) 55%, transparent),
-            0 32px 72px rgb(0 0 0 / 0.36);
-    }
-
-    .home-launch-card-link {
-        display: flex;
-        height: 100%;
-        min-height: 220px;
-        flex-direction: column;
-        border-radius: inherit;
-        padding: 1.5rem 1.25rem;
-        color: inherit;
-        text-decoration: none;
-    }
-
-    .home-launch-card-icon {
-        display: grid;
-        width: 2.5rem;
-        height: 2.5rem;
-        place-items: center;
-        border-radius: 9999px;
-        background: var(--background);
-        color: var(--foreground);
-        box-shadow: 0 0 0 1px color-mix(in srgb, var(--border) 60%, transparent);
-        transition:
-            background-color 0.4s cubic-bezier(0.45, 0, 0.55, 1),
-            color 0.4s cubic-bezier(0.45, 0, 0.55, 1),
-            box-shadow 0.4s cubic-bezier(0.45, 0, 0.55, 1);
-    }
-
-    .home-launch-card:hover .home-launch-card-icon {
+        width: 0.75rem;
+        height: 2px;
+        border-radius: 999px;
         background: var(--primary);
-        color: var(--primary-foreground);
-        box-shadow: 0 10px 24px color-mix(in srgb, var(--primary) 25%, transparent);
     }
-
-    .home-launch-card-arrow {
-        transition: transform 0.4s cubic-bezier(0.45, 0, 0.55, 1);
-    }
-
-    .home-launch-card:hover .home-launch-card-arrow {
-        transform: translate(2px, -2px);
-    }
-
-
-
 }
 
 @layer utilities {
-    .ai-title-aurora {
-        background: linear-gradient(90deg, #111827 0%, #111827 36%, #6b7280 54%, #111827 72%, #111827 100%);
-        background-size: 220% 100%;
-        -webkit-background-clip: text;
-        background-clip: text;
-        color: transparent;
-        animation: ai-title-aurora 7s ease-in-out infinite;
-    }
-
-    .dark .ai-title-aurora {
-        background: linear-gradient(90deg, #fafaf9 0%, #fafaf9 36%, #a8a29e 54%, #fafaf9 72%, #fafaf9 100%);
-        background-size: 220% 100%;
-        -webkit-background-clip: text;
-        background-clip: text;
-    }
-
-    @keyframes ai-title-aurora {
-        0%,
-        100% {
-            background-position: 0% 50%;
-            filter: drop-shadow(0 0 0 rgba(0, 0, 0, 0));
-        }
-        50% {
-            background-position: 100% 50%;
-            filter: drop-shadow(0 12px 28px rgba(28, 25, 23, 0.08));
-        }
-    }
-
     .hide-scrollbar {
         -ms-overflow-style: none;
         scrollbar-width: none;

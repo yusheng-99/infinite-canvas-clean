@@ -74,13 +74,16 @@ export default function GalleryPage() {
     const handleNext = useCallback(() => setPreviewIndex((v) => (v + 1) % filtered.length), [filtered.length]);
 
     return (
-        <main className="h-full overflow-auto bg-background text-foreground">
-            <div className="mx-auto flex min-h-full max-w-[1600px] flex-col px-4 py-6 sm:px-6 lg:px-8">
-                <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <main className="app-page thin-scrollbar">
+            <div className="app-page-container flex min-h-full flex-col gap-5">
+                <header className="flex flex-col gap-4 border-b border-border/70 pb-5 sm:flex-row sm:items-end sm:justify-between">
                     <div>
-                        <p className="text-[13px] font-medium tracking-[0.08em] text-muted-foreground">GALLERY</p>
-                        <h1 className="mt-2 text-3xl font-semibold tracking-tight">画廊</h1>
-                        <p className="mt-2 text-sm text-muted-foreground">收藏生成结果，安静地欣赏。</p>
+                        <p className="page-eyebrow">GALLERY</p>
+                        <div className="mt-2 flex items-baseline gap-3">
+                            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">画廊</h1>
+                            <span className="font-mono text-xs text-muted-foreground tabular-nums">{hydrated ? `${filtered.length} 张` : "加载中..."}</span>
+                        </div>
+                        <p className="mt-1.5 text-sm text-muted-foreground">收藏你满意的作品，支持全屏暗房缩放看图。</p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                         <Input
@@ -99,8 +102,6 @@ export default function GalleryPage() {
                     </div>
                 </header>
 
-                <div className="mt-3 text-xs text-muted-foreground">{hydrated ? `${filtered.length} 张` : "加载中..."}</div>
-
                 {!hydrated ? null : filtered.length === 0 ? (
                     <div className="flex flex-1 items-center justify-center py-24">
                         <Empty description={<span className="text-muted-foreground">还没有画廊图片。可从画布、生图工作台或这里上传加入。</span>}>
@@ -110,9 +111,9 @@ export default function GalleryPage() {
                         </Empty>
                     </div>
                 ) : (
-                    <div className="content-fade-in mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
+                    <div className="content-fade-in grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                         {filtered.map((item, index) => (
-                            <div key={item.id} className="hover-float-card group relative overflow-hidden rounded-2xl bg-card ring-1 ring-border/40 hover:ring-border">
+                            <div key={item.id} className="studio-card-hover group relative overflow-hidden">
                                 <button
                                     type="button"
                                     className="block w-full text-left"
@@ -122,13 +123,14 @@ export default function GalleryPage() {
                                     }}
                                 >
                                     <ImageThumbnail src={item.url} storageKey={item.storageKey} alt={item.title} className="block aspect-[4/3] w-full object-cover" loading="lazy" decoding="async" />
-                                    <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/55 to-transparent px-4 pb-3 pt-10 opacity-0 transition group-hover:opacity-100">
+                                    <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 to-transparent px-3.5 pb-3 pt-10 opacity-0 transition group-hover:opacity-100">
                                         <span className="block truncate text-sm font-medium text-white">{item.title}</span>
+                                        {item.source ? <span className="block truncate text-[11px] text-white/70">{item.source}</span> : null}
                                     </span>
                                 </button>
                                 <button
                                     type="button"
-                                    className="absolute right-2 top-2 inline-flex size-8 items-center justify-center rounded-full bg-black/45 text-white opacity-0 transition group-hover:opacity-100"
+                                    className="absolute right-2 top-2 inline-flex size-7 items-center justify-center rounded-md bg-black/55 text-white opacity-0 backdrop-blur-sm transition hover:bg-red-600 group-hover:opacity-100"
                                     onClick={() => {
                                         Modal.confirm({
                                             title: "移出画廊？",

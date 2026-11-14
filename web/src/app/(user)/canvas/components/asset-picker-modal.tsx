@@ -48,7 +48,7 @@ function PickerCard({ asset, onOpen, onInsert, onRename, onDelete }: { asset: As
         <div
             role="button"
             tabIndex={0}
-            className="group relative flex h-60 cursor-pointer flex-col overflow-hidden rounded-lg border border-stone-200 bg-white text-left transition hover:border-stone-400 hover:shadow-md dark:border-stone-700 dark:bg-stone-900 dark:hover:border-stone-500"
+            className="studio-card-hover group relative flex h-60 cursor-pointer flex-col overflow-hidden text-left"
             onClick={onOpen}
             onKeyDown={(event) => {
                 if (event.key !== "Enter" && event.key !== " ") return;
@@ -59,22 +59,22 @@ function PickerCard({ asset, onOpen, onInsert, onRename, onDelete }: { asset: As
             {cover ? (
                 <ImageThumbnail src={cover} storageKey={asset.kind === "image" && cover === asset.data.dataUrl ? asset.data.storageKey : undefined} alt={asset.title} className="h-44 w-full shrink-0 object-cover" />
             ) : (
-                <div className="line-clamp-7 h-44 shrink-0 overflow-hidden bg-stone-100 p-3 text-xs leading-5 text-stone-500 dark:bg-stone-800 dark:text-stone-400">{asset.kind === "text" ? asset.data.content : groupSummary || asset.title}</div>
+                <div className="line-clamp-7 h-44 shrink-0 overflow-hidden bg-secondary/70 p-3 text-xs leading-5 text-muted-foreground">{asset.kind === "text" ? asset.data.content : groupSummary || asset.title}</div>
             )}
             <div className="mt-auto p-2.5">
                 <div className="flex items-center justify-between gap-2">
-                    <span className="line-clamp-1 text-xs font-medium text-stone-800 dark:text-stone-200">{asset.title}</span>
+                    <span className="line-clamp-1 text-xs font-medium text-foreground">{asset.title}</span>
                     <Tag className="m-0 shrink-0 text-[10px]">{assetKindLabel(asset)}</Tag>
                 </div>
             </div>
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-stone-950/0 text-sm font-medium text-white opacity-0 transition group-hover:bg-stone-950/55 group-hover:opacity-100">
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 text-sm font-medium text-white opacity-0 transition group-hover:bg-black/45 group-hover:opacity-100">
                 <Eye className="mr-1 size-4" />
                 查看
             </div>
             <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition group-hover:opacity-100">
                 <button
                     type="button"
-                    className="inline-flex size-7 items-center justify-center rounded-full bg-white/90 text-stone-700 shadow hover:bg-white dark:bg-stone-900/90 dark:text-stone-200"
+                    className="inline-flex size-7 items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-sm backdrop-blur hover:bg-card"
                     onClick={(event) => {
                         event.stopPropagation();
                         onInsert();
@@ -85,7 +85,7 @@ function PickerCard({ asset, onOpen, onInsert, onRename, onDelete }: { asset: As
                 </button>
                 <button
                     type="button"
-                    className="inline-flex size-7 items-center justify-center rounded-full bg-white/90 text-stone-700 shadow hover:bg-white dark:bg-stone-900/90 dark:text-stone-200"
+                    className="inline-flex size-7 items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-sm backdrop-blur hover:bg-card"
                     onClick={(event) => {
                         event.stopPropagation();
                         onRename();
@@ -97,7 +97,7 @@ function PickerCard({ asset, onOpen, onInsert, onRename, onDelete }: { asset: As
                 <Popconfirm title="删除素材" description={`确定删除「${asset.title}」吗？`} okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={onDelete}>
                     <button
                         type="button"
-                        className="inline-flex size-7 items-center justify-center rounded-full bg-white/90 text-red-500 shadow hover:bg-white dark:bg-stone-900/90"
+                        className="inline-flex size-7 items-center justify-center rounded-full border border-border bg-card/90 text-destructive shadow-sm backdrop-blur hover:bg-card"
                         onClick={(event) => event.stopPropagation()}
                         title="删除"
                     >
@@ -175,7 +175,7 @@ function MyAssetsTab({ allowNodeGroups, onInsert }: { allowNodeGroups: boolean; 
                 <Input
                     className="w-56"
                     size="small"
-                    prefix={<Search className="size-3.5 text-stone-400" />}
+                    prefix={<Search className="size-3.5 text-muted-foreground" />}
                     placeholder="搜索素材"
                     value={keyword}
                     allowClear
@@ -234,14 +234,14 @@ function AssetPreviewModal({ asset, onClose, onInsert, onRename, onEditText, onD
                         {asset.kind === "video" ? (
                             <video src={asset.data.url} controls className="aspect-video w-full rounded-lg bg-black" />
                         ) : cover ? (
-                            <img src={cover} alt={asset.title} className="max-h-[56vh] w-full rounded-lg object-contain bg-stone-950" />
+                            <img src={cover} alt={asset.title} className="max-h-[56vh] w-full rounded-xl border border-border bg-secondary/50 object-contain" />
                         ) : (
-                            <div className="max-h-[56vh] overflow-auto rounded-lg border border-stone-200 bg-stone-50 p-4 text-sm leading-6 text-stone-700 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">
+                            <div className="max-h-[56vh] overflow-auto rounded-xl border border-border bg-secondary/45 p-4 text-sm leading-6 text-foreground">
                                 {asset.kind === "text" ? asset.data.content : asset.kind === "node-group" ? `包含 ${asset.data.nodes.length} 个节点，${asset.data.connections.length} 条连线` : "暂无预览"}
                             </div>
                         )}
                         {prompt ? (
-                            <div className="rounded-lg border border-stone-200 p-4 dark:border-stone-800">
+                            <div className="rounded-xl border border-border bg-secondary/30 p-4">
                                 <Typography.Text type="secondary" className="block text-xs">
                                     完整提示词
                                 </Typography.Text>
@@ -261,14 +261,14 @@ function AssetPreviewModal({ asset, onClose, onInsert, onRename, onEditText, onD
                                 ))}
                             </Space>
                         </div>
-                        <div className="rounded-lg border border-stone-200 p-3 text-xs leading-6 text-stone-500 dark:border-stone-800 dark:text-stone-400">
+                        <div className="rounded-xl border border-border bg-secondary/35 p-3 text-xs leading-6 text-muted-foreground tabular-nums">
                             <div>来源：{asset.source || "未标注"}</div>
                             {asset.kind === "image" || asset.kind === "video" ? <div>尺寸：{asset.data.width}x{asset.data.height}</div> : null}
                             {asset.kind === "image" || asset.kind === "video" ? <div>大小：{formatBytes(asset.data.bytes)}</div> : null}
                             {asset.kind === "image" || asset.kind === "video" ? <div>类型：{asset.data.mimeType}</div> : null}
                             {asset.kind === "node-group" ? <div>内容：{asset.data.nodes.length} 个节点，{asset.data.connections.length} 条连线</div> : null}
                         </div>
-                        {asset.note ? <Typography.Paragraph className="whitespace-pre-wrap text-sm text-stone-600 dark:text-stone-300">{asset.note}</Typography.Paragraph> : null}
+                        {asset.note ? <Typography.Paragraph className="whitespace-pre-wrap text-sm text-muted-foreground">{asset.note}</Typography.Paragraph> : null}
                         <Space wrap>
                             <Button type="primary" icon={<Plus className="size-4" />} onClick={() => onInsert(asset)}>
                                 插入

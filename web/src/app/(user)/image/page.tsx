@@ -97,6 +97,7 @@ export default function ImagePage() {
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const [running, setRunning] = useState(false);
     const [logsOpen, setLogsOpen] = useState(false);
+    const [historyPinned, setHistoryPinned] = useState(true);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
@@ -399,43 +400,34 @@ export default function ImagePage() {
 
     return (
         <div className="workspace-shell">
-            <main className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 lg:overflow-hidden 2xl:grid-cols-[300px_minmax(0,1fr)]">
-                <aside className="workspace-panel thin-scrollbar hidden min-h-0 overflow-y-auto p-4 2xl:block">
-                    <LogPanel
-                        logs={logs}
-                        selectedLogIds={selectedLogIds}
-                        activeLogId={previewLog?.id}
-                        onSelectedLogIdsChange={setSelectedLogIds}
-                        onCreateSession={createSession}
-                        onDeleteSelected={() => setDeleteConfirmOpen(true)}
-                        onPreviewLog={(log) => void previewGenerationLog(log)}
-                    />
-                </aside>
-
-                <section className="grid gap-4 lg:min-h-0 lg:grid-cols-[minmax(360px,400px)_minmax(0,1fr)] lg:overflow-hidden 2xl:grid-cols-[440px_minmax(0,1fr)]">
+            <main className={`grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 sm:p-4 lg:overflow-hidden ${historyPinned ? "xl:grid-cols-[minmax(360px,420px)_minmax(0,1fr)_280px]" : "lg:grid-cols-[minmax(360px,420px)_minmax(0,1fr)]"}`}>
+                <section className="contents lg:grid lg:min-h-0 lg:grid-cols-[minmax(360px,420px)_minmax(0,1fr)] lg:gap-3 lg:overflow-hidden xl:contents">
                     <div className="workspace-panel flex flex-col overflow-hidden lg:min-h-0">
                         <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto p-5">
                         <div>
                             <div className="flex items-start justify-between gap-3">
                                 <div className="min-w-0">
-                                    <p className="page-eyebrow mb-2">图像创作</p>
+                                    <p className="page-eyebrow mb-1.5">IMAGE STUDIO</p>
                                     <h1 className="whitespace-nowrap text-xl font-semibold tracking-tight text-foreground sm:text-2xl">生图工作台</h1>
                                 </div>
-                                <div className="flex shrink-0 gap-2">
-                                    <div className="2xl:hidden"><Button icon={<History className="size-4" />} onClick={() => setLogsOpen(true)}>记录</Button></div>
+                                <div className="flex shrink-0 gap-1.5">
+                                    <Button className="xl:hidden" icon={<History className="size-4" />} onClick={() => setLogsOpen(true)}>记录</Button>
+                                    <Button className="hidden xl:inline-flex" type={historyPinned ? "default" : "text"} icon={<History className="size-4" />} onClick={() => setHistoryPinned((v) => !v)}>
+                                        {historyPinned ? "收起记录" : "记录"}
+                                    </Button>
                                     <div className="lg:hidden"><Button icon={<SlidersHorizontal className="size-4" />} onClick={() => setSettingsOpen(true)}>参数</Button></div>
                                 </div>
                             </div>
                         </div>
 
-                        <div className="mt-6 space-y-5">
+                        <div className="mt-5 space-y-5">
                             <div>
                                 <div className="mb-2 flex items-center justify-between gap-3">
-                                    <span className="text-base font-semibold">提示词</span>
+                                    <span className="text-sm font-semibold text-foreground">提示词</span>
                                     <div className="flex gap-2">
                                         <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={() => setPromptDialogOpen(true)}>提示词广场</Button>
                                         <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => setAssetPickerOpen(true)}>
-                                            查看我的素材
+                                            我的素材
                                         </Button>
                                     </div>
                                 </div>
@@ -444,7 +436,7 @@ export default function ImagePage() {
 
                             <div className="min-w-0">
                                 <div className="mb-2 flex items-center justify-between gap-3">
-                                    <span className="text-base font-semibold">参考图</span>
+                                    <span className="text-sm font-semibold text-foreground">参考图</span>
                                     <div className="flex gap-2">
                                         <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={() => void addReferencesFromClipboard()}>
                                             剪切板
@@ -455,7 +447,7 @@ export default function ImagePage() {
                                     </div>
                                 </div>
                                 <div
-                                    className={`hover-scrollbar hover-scrollbar-hint flex min-h-24 w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-lg border border-dashed p-2 pb-3 overscroll-x-contain transition-colors ${isReferenceDragActive ? "border-primary bg-primary/5" : "border-stone-300 dark:border-stone-700"}`}
+                                    className={`hover-scrollbar hover-scrollbar-hint flex min-h-24 w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-lg border border-dashed p-2 pb-3 overscroll-x-contain transition-colors ${isReferenceDragActive ? "border-primary bg-primary/5" : "border-border bg-secondary/35"}`}
                                     onDragEnter={(event) => {
                                         event.preventDefault();
                                         dragDepthRef.current += 1;
@@ -483,7 +475,7 @@ export default function ImagePage() {
                                     }}
                                 >
                                     {references.map((item, index) => (
-                                        <div key={item.id} className="group relative size-20 shrink-0 overflow-hidden rounded-md border border-stone-200 dark:border-stone-800">
+                                        <div key={item.id} className="group relative size-20 shrink-0 overflow-hidden rounded-md border border-border">
                                             <ImageThumbnail src={item.dataUrl} storageKey={item.storageKey} alt={item.name} className="size-full object-cover" />
                                             <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{imageReferenceLabel(index)}</span>
                                             <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => setReferences((value) => moveListItem(value, index, offset))} />
@@ -497,12 +489,12 @@ export default function ImagePage() {
                                             </button>
                                         </div>
                                     ))}
-                                    {!references.length ? <div className="flex min-w-full items-center justify-center text-sm text-stone-500">{isReferenceDragActive ? "松开即可添加参考图" : "暂无参考图，可将图片拖到这里"}</div> : null}
+                                    {!references.length ? <div className="flex min-w-full items-center justify-center text-xs text-muted-foreground">{isReferenceDragActive ? "松开即可添加参考图" : "暂无参考图，可将图片拖到这里"}</div> : null}
                                 </div>
                             </div>
 
-                            <div className="flex items-center justify-between rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-sm dark:border-stone-800 dark:bg-stone-900 sm:hidden">
-                                <span className="truncate text-stone-500 dark:text-stone-400">
+                            <div className="flex items-center justify-between rounded-lg border border-border bg-secondary/50 px-3 py-2 text-sm sm:hidden">
+                                <span className="truncate text-muted-foreground">
                                     {modelOptionLabel(effectiveConfig, model)} · {effectiveConfig.size} · {effectiveConfig.quality}
                                 </span>
                                 <Button size="small" type="text" icon={<SlidersHorizontal className="size-4" />} onClick={() => setSettingsOpen(true)}>
@@ -516,19 +508,20 @@ export default function ImagePage() {
                         </div>
 
                         </div>
-                        <div className="shrink-0 border-t border-border/80 bg-card/90 p-4 backdrop-blur">
+                        <div className="shrink-0 border-t border-border bg-card p-3.5">
                             <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} loading={running} disabled={!canGenerate || running} onClick={() => void generate()}>
                                 开始生成
                             </Button>
                         </div>
                     </div>
 
-                    <div className="workspace-panel thin-scrollbar p-5 lg:min-h-0 lg:overflow-y-auto lg:p-6">
-                        <div className="mb-4 flex items-center justify-between gap-3">
-                            <div>
-                                <h2 className="text-xl font-semibold">生成结果</h2>
+                    <div className="workspace-panel thin-scrollbar flex flex-col p-5 lg:min-h-0 lg:overflow-y-auto">
+                        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-3">
+                            <div className="flex items-center gap-2.5">
+                                <h2 className="text-base font-semibold text-foreground">生成结果</h2>
+                                <span className="rounded bg-secondary px-2 py-0.5 font-mono text-[11px] text-muted-foreground">{modelOptionLabel(effectiveConfig, model)}</span>
                             </div>
-                            {running ? <Tag className="m-0 px-2 py-1">等待 {formatDuration(elapsedMs)}</Tag> : null}
+                            {running ? <Tag color="processing" className="m-0 font-mono tabular-nums">生成中 {formatDuration(elapsedMs)}</Tag> : null}
                         </div>
                         {results.length ? (
                             <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
@@ -543,13 +536,27 @@ export default function ImagePage() {
                                 )}
                             </div>
                         ) : (
-                            <div className="flex min-h-[320px] flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-secondary/40 text-center lg:min-h-[560px]">
-                                <ImagePlus className="mb-4 size-11 text-stone-400" />
+                            <div className="flex min-h-[320px] flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-secondary/35 text-center">
+                                <ImagePlus className="mb-3 size-10 text-muted-foreground/60" />
                                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有生成图片" />
                             </div>
                         )}
                     </div>
                 </section>
+
+                {historyPinned ? (
+                    <aside className="workspace-panel thin-scrollbar hidden min-h-0 overflow-y-auto p-4 xl:block">
+                        <LogPanel
+                            logs={logs}
+                            selectedLogIds={selectedLogIds}
+                            activeLogId={previewLog?.id}
+                            onSelectedLogIdsChange={setSelectedLogIds}
+                            onCreateSession={createSession}
+                            onDeleteSelected={() => setDeleteConfirmOpen(true)}
+                            onPreviewLog={(log) => void previewGenerationLog(log)}
+                        />
+                    </aside>
+                ) : null}
             </main>
             <input
                 ref={fileInputRef}
@@ -621,10 +628,10 @@ function ResultImageCard({
 }) {
     const thumbnail = useImageThumbnail(image.storageKey, image.dataUrl);
     return (
-        <div className="hover-float-card overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
+        <div className="studio-card-hover overflow-hidden">
             <Image src={thumbnail} preview={{ src: image.dataUrl }} alt={`生成结果 ${index + 1}`} className="aspect-square object-cover" />
-            <div className="space-y-2 border-t border-stone-200 px-3 py-2.5 dark:border-stone-800">
-                <div className="flex min-w-0 gap-x-2 gap-y-1 text-xs text-stone-500 dark:text-stone-400">
+            <div className="space-y-2 border-t border-border px-3 py-2.5">
+                <div className="flex min-w-0 gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground tabular-nums">
                     <span>
                         {image.width}x{image.height}
                     </span>
@@ -660,7 +667,7 @@ function ResultImageCard({
 
 function PendingImageCard({ preview, onPreview }: { preview?: string; onPreview: () => void }) {
     return (
-        <div className="relative aspect-square overflow-hidden rounded-lg border border-dashed border-stone-300 bg-stone-50 dark:border-stone-700 dark:bg-stone-900">
+        <div className="relative aspect-square overflow-hidden rounded-xl border border-dashed border-border bg-secondary/40">
             <div
                 className="absolute inset-0 opacity-60"
                 style={{
@@ -669,7 +676,7 @@ function PendingImageCard({ preview, onPreview }: { preview?: string; onPreview:
                 }}
             />
             {preview ? <button type="button" aria-label="双击查看生成预览" className="absolute inset-0 h-full w-full cursor-zoom-in" onDoubleClick={onPreview} onClick={(event) => { if (event.detail === 0) onPreview(); }}><img src={preview} alt="生成预览" className="h-full w-full object-contain" /></button> : null}
-            <div className={`pointer-events-none absolute flex flex-col items-center justify-center gap-2 text-sm ${preview ? "bottom-3 left-1/2 -translate-x-1/2 rounded-lg bg-background/80 px-3 py-2 text-foreground" : "inset-0 text-stone-500 dark:text-stone-400"}`}>
+            <div className={`pointer-events-none absolute flex flex-col items-center justify-center gap-2 text-sm ${preview ? "bottom-3 left-1/2 -translate-x-1/2 rounded-lg bg-background/85 px-3 py-2 text-foreground backdrop-blur" : "inset-0 text-muted-foreground"}`}>
                 <LoaderCircle className={`${preview ? "size-4" : "size-6"} animate-spin`} />
                 <span>{preview ? "生成中 · 预览" : "生成中"}</span>
             </div>
@@ -752,7 +759,7 @@ function LogPanel({
                         onClick={() => onPreviewLog(log)}
                     />
                 ))}
-                {!logs.length ? <div className="flex min-h-48 items-center justify-center rounded-lg border border-dashed border-stone-300 text-center text-sm text-stone-500 dark:border-stone-700">暂无生成记录</div> : null}
+                {!logs.length ? <div className="flex min-h-48 items-center justify-center rounded-xl border border-dashed border-border bg-secondary/25 text-center text-xs text-muted-foreground">暂无生成记录</div> : null}
             </div>
         </>
     );
@@ -764,7 +771,7 @@ function LogCard({ log, selected, active, onSelectedChange, onClick }: { log: Ge
     return (
         <button
             type="button"
-            className={`block w-full rounded-lg border p-2 text-left transition ${active ? "border-stone-900 bg-blue-50 dark:border-stone-100 dark:bg-blue-950/20" : "border-stone-200 bg-background hover:bg-stone-50 dark:border-stone-800 dark:hover:bg-stone-900"}`}
+            className={`block w-full rounded-lg border p-2.5 text-left transition ${active ? "border-primary bg-accent/70" : "border-border bg-background/60 hover:bg-secondary/70"}`}
             onClick={onClick}
         >
             <div className="grid grid-cols-[minmax(128px,1fr)_auto] gap-2">
@@ -889,8 +896,8 @@ function ReferenceOrderButtons({ index, total, onMove }: { index: number; total:
     if (total <= 1) return null;
     return (
         <div className="absolute inset-x-1 bottom-1 flex justify-between">
-            <Button size="small" className="!h-6 !w-6 !min-w-6 !rounded-full !bg-white/85 !p-0 !shadow-sm" icon={<ArrowLeft className="size-3" />} disabled={index <= 0} onClick={() => onMove(-1)} />
-            <Button size="small" className="!h-6 !w-6 !min-w-6 !rounded-full !bg-white/85 !p-0 !shadow-sm" icon={<ArrowRight className="size-3" />} disabled={index >= total - 1} onClick={() => onMove(1)} />
+            <Button size="small" className="!h-6 !w-6 !min-w-6 !rounded-full !border !border-border !bg-card/90 !p-0 !text-foreground !shadow-sm backdrop-blur" icon={<ArrowLeft className="size-3" />} disabled={index <= 0} onClick={() => onMove(-1)} />
+            <Button size="small" className="!h-6 !w-6 !min-w-6 !rounded-full !border !border-border !bg-card/90 !p-0 !text-foreground !shadow-sm backdrop-blur" icon={<ArrowRight className="size-3" />} disabled={index >= total - 1} onClick={() => onMove(1)} />
         </div>
     );
 }

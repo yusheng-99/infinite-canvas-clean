@@ -80,13 +80,13 @@ export default function CanvasPage() {
     };
 
     return (
-        <main className="app-page">
+        <main className="app-page thin-scrollbar">
             <div className="app-page-container flex flex-col gap-6">
-                <header className="flex flex-wrap items-end justify-between gap-5 py-2">
+                <header className="flex flex-wrap items-end justify-between gap-4 border-b border-border/70 pb-5">
                     <div>
-                        <p className="page-eyebrow">画布项目</p>
-                        <h1 className="mt-2 text-3xl font-semibold tracking-tight sm:text-4xl">无限画布</h1>
-                        <p className="mt-2 text-sm text-muted-foreground">{projects.length ? `${projects.length} 个本地项目，继续你的创作。` : "从一个空白画布开始创作。"}</p>
+                        <p className="page-eyebrow">CANVAS PROJECTS</p>
+                        <h1 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">我的画布</h1>
+                        <p className="mt-1.5 text-sm text-muted-foreground">{projects.length ? `${projects.length} 个本地项目，支持节点流编排与 ZIP 导出恢复。` : "从一个空白画布开始创作。"}</p>
                     </div>
                     <div className="flex items-center gap-2">
                         {selectedIds.length ? (
@@ -109,7 +109,7 @@ export default function CanvasPage() {
                 </header>
 
                 {projects.length > 0 ? (
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/60 p-3 backdrop-blur-md shadow-sm">
+                    <div className="studio-card flex flex-wrap items-center justify-between gap-3 p-3">
                         <div className="flex min-w-[240px] flex-1 items-center gap-2">
                             <Input
                                 placeholder="搜索画布名称..."
@@ -117,7 +117,7 @@ export default function CanvasPage() {
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
                                 allowClear
-                                className="max-w-md rounded-xl"
+                                className="max-w-md"
                             />
                         </div>
                         <div className="flex items-center gap-2">
@@ -132,11 +132,11 @@ export default function CanvasPage() {
                                 ]}
                                 className="w-32"
                             />
-                            <div className="flex items-center rounded-lg border border-border/70 p-0.5 bg-background">
+                            <div className="flex items-center rounded-lg border border-border bg-secondary/70 p-0.5">
                                 <button
                                     type="button"
                                     onClick={() => setViewMode("grid")}
-                                    className={`rounded-md p-1.5 transition-colors ${viewMode === "grid" ? "bg-muted text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                                    className={`rounded-md p-1.5 transition-colors ${viewMode === "grid" ? "bg-card text-primary shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
                                     aria-label="网格视图"
                                 >
                                     <LayoutGrid className="size-4" />
@@ -144,7 +144,7 @@ export default function CanvasPage() {
                                 <button
                                     type="button"
                                     onClick={() => setViewMode("list")}
-                                    className={`rounded-md p-1.5 transition-colors ${viewMode === "list" ? "bg-muted text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                                    className={`rounded-md p-1.5 transition-colors ${viewMode === "list" ? "bg-card text-primary shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
                                     aria-label="列表视图"
                                 >
                                     <List className="size-4" />
@@ -155,22 +155,22 @@ export default function CanvasPage() {
                 ) : null}
 
                 {!hydrated ? (
-                    <section className="workspace-panel flex min-h-[360px] items-center justify-center text-sm text-muted-foreground">正在加载画布...</section>
+                    <section className="studio-well flex min-h-[360px] items-center justify-center text-sm text-muted-foreground">正在加载画布...</section>
                 ) : filteredProjects.length ? (
-                    <div className={viewMode === "grid" ? "grid gap-4 overflow-visible sm:grid-cols-2 xl:grid-cols-3" : "flex flex-col gap-3 overflow-visible"}>
+                    <div className={viewMode === "grid" ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" : "flex flex-col gap-2.5"}>
                         {filteredProjects.map((project) => (
                             <CanvasProjectCard key={project.id} project={project} viewMode={viewMode} />
                         ))}
                     </div>
                 ) : projects.length ? (
-                    <section className="workspace-panel flex min-h-[260px] flex-col items-center justify-center text-center">
+                    <section className="studio-well flex min-h-[260px] flex-col items-center justify-center text-center">
                         <p className="text-base text-muted-foreground">没有找到匹配「{searchQuery}」的画布</p>
                         <Button className="mt-4" onClick={() => setSearchQuery("")}>清空搜索</Button>
                     </section>
                 ) : (
-                    <section className="workspace-panel flex min-h-[420px] flex-col items-center justify-center text-center">
-                        <h2 className="text-xl font-medium">还没有画布</h2>
-                        <p className="mt-3 text-sm text-muted-foreground">新建一个画布后，就可以独立保存节点、连线和画布外观。</p>
+                    <section className="studio-well flex min-h-[400px] flex-col items-center justify-center text-center">
+                        <h2 className="text-lg font-medium">还没有画布</h2>
+                        <p className="mt-2 text-sm text-muted-foreground">新建一个画布后，就可以独立保存节点、连线和画布外观。</p>
                         <Button type="primary" className="mt-6" icon={<Plus className="size-4" />} onClick={createAndEnter}>
                             新建画布
                         </Button>

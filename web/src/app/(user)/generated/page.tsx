@@ -2,37 +2,15 @@
 import { ImageThumbnail } from "@/components/image-thumbnail";
 
 import { App, Button, Empty, Input, Segmented } from "antd";
-import localforage from "localforage";
-import { Heart, Image as ImageIcon, Search } from "lucide-react";
+import { ExternalLink, Heart, Image as ImageIcon, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { CanvasNodeType } from "@/app/(user)/canvas/types";
-import { useCanvasStore, type CanvasProject } from "@/app/(user)/canvas/stores/use-canvas-store";
+import { useCanvasStore } from "@/app/(user)/canvas/stores/use-canvas-store";
 import { ImagePreviewModal } from "@/components/image-preview-modal";
-import { resolveImageUrl } from "@/services/image-storage";
+import { readGeneratedImages, type GeneratedImageItem, type GeneratedSource } from "@/lib/generated-images";
+import { modelOptionName } from "@/stores/use-config-store";
 import { useGalleryStore } from "@/stores/use-gallery-store";
-
-type GeneratedSource = "workbench" | "canvas";
-type GeneratedImageItem = {
-    id: string;
-    title: string;
-    prompt: string;
-    url: string;
-    storageKey: string | undefined;
-    width: number;
-    height: number;
-    bytes: number;
-    mimeType: string;
-    model: string;
-    source: GeneratedSource;
-    sourceLabel: string;
-    createdAt: number;
-};
-type StoredImage = { id?: string; dataUrl?: string; storageKey?: string; width?: number; height?: number; bytes?: number; mimeType?: string };
-type StoredGenerationLog = { id?: string; createdAt?: number; title?: string; prompt?: string; model?: string; images?: StoredImage[] };
-
-const imageLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
 
 export default function GeneratedPage() {
     const { message } = App.useApp();
@@ -84,15 +62,18 @@ export default function GeneratedPage() {
     };
 
     return (
-        <main className="h-full overflow-auto bg-background text-foreground">
-            <div className="mx-auto flex min-h-full max-w-[1800px] flex-col px-4 py-6 sm:px-6 lg:px-8">
-                <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+        <main className="app-page thin-scrollbar">
+            <div className="app-page-container flex min-h-full flex-col gap-5">
+                <header className="flex flex-col gap-4 border-b border-border/70 pb-5 lg:flex-row lg:items-end lg:justify-between">
                     <div>
-                        <p className="text-[13px] font-medium tracking-[0.08em] text-muted-foreground">GENERATED</p>
-                        <h1 className="mt-2 text-3xl font-semibold tracking-tight">生成图库</h1>
-                        <p className="mt-2 text-sm text-muted-foreground">自动汇总生图工作台和画布中的生成图片；加入画廊后才会成为收藏。</p>
+                        <p className="page-eyebrow">GENERATED ARCHIVE</p>
+                        <div className="mt-2 flex items-baseline gap-3">
+                            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">生成图库</h1>
+                            <span className="font-mono text-xs text-muted-foreground tabular-nums">{loaded ? `${filtered.length} 张` : "读取中..."}</span>
+                        </div>
+                        <p className="mt-1.5 text-sm text-muted-foreground">自动汇总生图工作台与画布的生成结果，支持溯源跳转和一键收藏到画廊。</p>
                     </div>
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <div className="flex flex-wrap items-center gap-2">
                         <Segmented
                             value={source}
                             options={[{ label: "全部", value: "all" }, { label: "生图工作台", value: "workbench" }, { label: "画布", value: "canvas" }]}
@@ -102,8 +83,6 @@ export default function GeneratedPage() {
                     </div>
                 </header>
 
-                <div className="mt-3 text-xs text-muted-foreground">{loaded ? `${filtered.length} 张` : "正在读取本地生成记录..."}</div>
-
                 {!loaded ? null : filtered.length === 0 ? (
                     <div className="flex flex-1 items-center justify-center py-24">
                         <Empty image={<ImageIcon className="mx-auto size-12 text-muted-foreground/50" />} description={<span className="text-muted-foreground">{items.length ? "没有符合筛选条件的图片" : "还没有生成图片"}</span>}>
@@ -111,20 +90,30 @@ export default function GeneratedPage() {
                         </Empty>
                     </div>
                 ) : (
-                    <div className="content-fade-in mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                    <div className="content-fade-in grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                         {filtered.map((item, index) => {
                             const collected = galleryKeys.has(item.storageKey || item.url);
                             return (
-                                <article key={item.id} className="hover-float-card group relative overflow-hidden rounded-2xl bg-card ring-1 ring-border/40 hover:ring-border">
+                                <article key={item.id} className="studio-card-hover group relative overflow-hidden">
                                     <button type="button" className="block w-full text-left" onClick={() => { setPreviewIndex(index); setPreviewOpen(true); }}>
                                         <ImageThumbnail src={item.url} storageKey={item.storageKey} alt={item.title} className="block aspect-[4/3] w-full object-cover" loading="lazy" decoding="async" />
-                                        <span className="pointer-events-none absolute inset-x-0 top-0 truncate bg-gradient-to-b from-black/55 to-transparent px-3 pb-8 pt-3 text-xs font-medium text-white">{item.sourceLabel}</span>
+                                        <span className="pointer-events-none absolute inset-x-0 top-0 truncate bg-gradient-to-b from-black/65 to-transparent px-3 pb-7 pt-2.5 text-[11px] font-medium text-white">{item.sourceLabel}</span>
                                     </button>
-                                    <div className="flex h-[58px] items-center justify-between gap-3 px-3">
-                                        <div className="min-w-0"><div className="truncate text-sm font-medium">{item.title}</div><div className="mt-0.5 truncate text-[11px] text-muted-foreground">{item.model || "未记录模型"} · {formatImageDate(item.createdAt)}</div></div>
-                                        <button type="button" className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition hover:bg-primary/10 hover:text-primary disabled:text-primary" disabled={!galleryHydrated || collected} onClick={() => void saveToGallery(item)} aria-label={collected ? "已在画廊" : "加入画廊"} title={!galleryHydrated ? "画廊加载中" : collected ? "已在画廊" : "加入画廊"}>
-                                            <Heart className={`size-4 ${collected ? "fill-current" : ""}`} />
-                                        </button>
+                                    <div className="flex h-[58px] items-center justify-between gap-2 px-3">
+                                        <div className="min-w-0">
+                                            <div className="truncate text-sm font-medium text-foreground">{item.title}</div>
+                                            <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground tabular-nums">{item.model ? modelOptionName(item.model) : "未记录模型"} · {formatImageDate(item.createdAt)}</div>
+                                        </div>
+                                        <div className="flex shrink-0 items-center gap-0.5">
+                                            {item.projectId ? (
+                                                <Link to={`/canvas/${item.projectId}`} className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-secondary hover:text-foreground" title="前往所在画布">
+                                                    <ExternalLink className="size-3.5" />
+                                                </Link>
+                                            ) : null}
+                                            <button type="button" className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-primary/10 hover:text-primary disabled:text-primary" disabled={!galleryHydrated || collected} onClick={() => void saveToGallery(item)} aria-label={collected ? "已在画廊" : "加入画廊"} title={!galleryHydrated ? "画廊加载中" : collected ? "已在画廊" : "加入画廊"}>
+                                                <Heart className={`size-4 ${collected ? "fill-current" : ""}`} />
+                                            </button>
+                                        </div>
                                     </div>
                                 </article>
                             );
@@ -136,43 +125,6 @@ export default function GeneratedPage() {
             <ImagePreviewModal open={Boolean(previewItem)} src={previewItem?.url} title={previewItem?.title} onClose={() => setPreviewOpen(false)} onPrev={filtered.length > 1 ? handlePrev : undefined} onNext={filtered.length > 1 ? handleNext : undefined} counter={filtered.length > 1 ? `${previewIndex + 1}/${filtered.length}` : undefined} />
         </main>
     );
-}
-
-async function readGeneratedImages(projects: CanvasProject[]) {
-    const [workbench, canvas] = await Promise.all([readWorkbenchImages().catch(() => []), readCanvasImages(projects).catch(() => [])]);
-    const seen = new Set<string>();
-    return [...workbench, ...canvas]
-        .filter((item) => {
-            const key = item.storageKey || item.url;
-            if (!key || seen.has(key)) return false;
-            seen.add(key);
-            return true;
-        })
-        .sort((a, b) => b.createdAt - a.createdAt);
-}
-
-async function readWorkbenchImages(): Promise<GeneratedImageItem[]> {
-    const logs: StoredGenerationLog[] = [];
-    await imageLogStore.iterate<StoredGenerationLog, void>((log) => {
-        logs.push(log);
-    });
-    const items = await Promise.all(logs.flatMap((log) => (log.images || []).map(async (image, index): Promise<GeneratedImageItem | null> => {
-        const url = await resolveImageUrl(image.storageKey, image.dataUrl || "");
-        if (!url) return null;
-        const prompt = log.prompt || log.title || "生成图片";
-        return { id: `workbench:${log.id || log.createdAt || 0}:${image.id || index}`, title: prompt.slice(0, 32), prompt, url, storageKey: image.storageKey, width: image.width || 0, height: image.height || 0, bytes: image.bytes || 0, mimeType: image.mimeType || "image/png", model: log.model || "", source: "workbench" as const, sourceLabel: "生图工作台", createdAt: log.createdAt || 0 };
-    })));
-    return items.filter((item): item is GeneratedImageItem => Boolean(item));
-}
-
-async function readCanvasImages(projects: CanvasProject[]): Promise<GeneratedImageItem[]> {
-    const items = await Promise.all(projects.flatMap((project) => project.nodes.filter((node) => node.type === CanvasNodeType.Image && node.metadata?.content && (node.metadata.generationType || node.metadata.model)).map(async (node): Promise<GeneratedImageItem | null> => {
-        const url = await resolveImageUrl(node.metadata?.storageKey, node.metadata?.content || "");
-        if (!url) return null;
-        const prompt = node.metadata?.prompt || node.title || "画布生成图片";
-        return { id: `canvas:${project.id}:${node.id}`, title: prompt.slice(0, 32), prompt, url, storageKey: node.metadata?.storageKey, width: node.metadata?.naturalWidth || node.width, height: node.metadata?.naturalHeight || node.height, bytes: node.metadata?.bytes || 0, mimeType: node.metadata?.mimeType || "image/png", model: node.metadata?.model || "", source: "canvas" as const, sourceLabel: `画布 · ${project.title}`, createdAt: Date.parse(project.updatedAt) || 0 };
-    })));
-    return items.filter((item): item is GeneratedImageItem => Boolean(item));
 }
 
 function formatImageDate(value: number) {

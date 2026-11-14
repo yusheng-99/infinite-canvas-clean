@@ -67,25 +67,31 @@ export default function PromptsPage() {
     return (
         <div className="app-page thin-scrollbar">
             <main className="app-page-container max-w-[1600px]">
-                <header className="relative overflow-hidden rounded-3xl border border-border bg-card px-5 py-6 shadow-[0_18px_60px_rgba(31,45,75,.07)] sm:px-8 sm:py-8">
-                    <div className="absolute inset-y-0 left-0 w-1.5 bg-primary" />
-                    <div className="relative grid gap-6 xl:grid-cols-[minmax(0,1fr)_440px] xl:items-end">
-                        <div>
-                            <div className="page-eyebrow mb-3">PROMPT INDEX</div>
-                            <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">提示词广场</h1>
-                            <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground">浏览创作者公开的画面方案，查看参考图、变体与备注，再直接送入工作台。</p>
-                            <div className="mt-5 flex flex-wrap gap-2 text-xs"><span className="rounded-md bg-primary px-2.5 py-1.5 font-semibold text-primary-foreground">{prompts.length.toLocaleString()} 条灵感</span><span className="rounded-md bg-secondary px-2.5 py-1.5 text-secondary-foreground">{data?.sections.length || 0} 个分类</span><span className="rounded-md bg-secondary px-2.5 py-1.5 text-secondary-foreground">{favorites.filter((key) => key.startsWith(`${sourceUrl}::`)).length} 个收藏</span></div>
+                <header className="grid gap-5 border-b border-border/70 pb-5 xl:grid-cols-[minmax(0,1fr)_420px] xl:items-end">
+                    <div>
+                        <div className="page-eyebrow">PROMPT INDEX</div>
+                        <div className="mt-2 flex flex-wrap items-baseline gap-3">
+                            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">提示词广场</h1>
+                            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                                {prompts.length.toLocaleString()} 条 · {data?.sections.length || 0} 分类 · {favorites.filter((key) => key.startsWith(`${sourceUrl}::`)).length} 收藏
+                            </span>
                         </div>
-                        <div className="rounded-2xl border border-border bg-background/70 p-4">
-                            <div className="mb-2 flex items-center justify-between text-xs font-semibold text-muted-foreground"><span className="flex items-center gap-2"><Database className="size-3.5" />数据源</span><span><Button type="text" size="small" icon={<UploadCloud className="size-3.5" />} onClick={contribute}>投稿</Button><Button type="text" size="small" icon={<RefreshCw className={cn("size-3.5", query.isFetching && "animate-spin")} />} loading={query.isFetching} onClick={() => void refresh()}>刷新</Button></span></div>
-                            <Select className="w-full" value={customSourceOpen ? "custom" : sourceUrl} options={[...PROMPT_SOURCES, { label: "自定义 URL", value: "custom" }]} onChange={(value) => { if (value === "custom") setCustomSourceOpen(true); else { setCustomSourceOpen(false); setSourceUrl(value); } }} />
-                            {customSourceOpen ? <Input className="mt-2" value={sourceDraft} placeholder="输入允许跨域访问的 JSON 地址" onChange={(event) => setSourceDraft(event.target.value)} onPressEnter={() => setSourceUrl(sourceDraft)} addonAfter={<button type="button" onClick={() => setSourceUrl(sourceDraft)}>应用</button>} /> : null}
-                            <div className="mt-2 truncate text-[11px] text-muted-foreground">当前：{sourceLabel}</div>
+                        <p className="mt-1.5 max-w-2xl text-sm text-muted-foreground">浏览创作者公开的画面方案、参考图与变体，直接送入生图工作台或存入素材库。</p>
+                    </div>
+                    <div className="studio-card p-3.5">
+                        <div className="mb-2 flex items-center justify-between text-xs font-medium text-muted-foreground">
+                            <span className="flex items-center gap-1.5"><Database className="size-3.5" />{sourceLabel}</span>
+                            <span className="flex items-center gap-1">
+                                <Button type="text" size="small" icon={<UploadCloud className="size-3.5" />} onClick={contribute}>投稿</Button>
+                                <Button type="text" size="small" icon={<RefreshCw className={cn("size-3.5", query.isFetching && "animate-spin")} />} loading={query.isFetching} onClick={() => void refresh()}>刷新</Button>
+                            </span>
                         </div>
+                        <Select className="w-full" value={customSourceOpen ? "custom" : sourceUrl} options={[...PROMPT_SOURCES, { label: "自定义 URL", value: "custom" }]} onChange={(value) => { if (value === "custom") setCustomSourceOpen(true); else { setCustomSourceOpen(false); setSourceUrl(value); } }} />
+                        {customSourceOpen ? <Input className="mt-2" value={sourceDraft} placeholder="输入允许跨域访问的 JSON 地址" onChange={(event) => setSourceDraft(event.target.value)} onPressEnter={() => setSourceUrl(sourceDraft)} addonAfter={<button type="button" onClick={() => setSourceUrl(sourceDraft)}>应用</button>} /> : null}
                     </div>
                 </header>
 
-                <section className="mt-5 rounded-2xl border border-border bg-card p-4 sm:p-5">
+                <section className="studio-card mt-5 p-4">
                     <div className="grid gap-4 lg:grid-cols-[minmax(260px,420px)_1fr] lg:items-start">
                         <Input size="large" prefix={<Search className="size-4 text-muted-foreground" />} value={keyword} placeholder="搜索标题、内容、标签或投稿者" allowClear onChange={(event) => setKeyword(event.target.value)} />
                         <div className="flex flex-wrap gap-2 lg:justify-end">

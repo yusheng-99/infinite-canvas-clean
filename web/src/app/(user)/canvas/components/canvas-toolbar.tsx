@@ -1,16 +1,15 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useRef, useState } from "react";
 import { Button, Popover, Segmented, Switch } from "antd";
-import { CircleDot, Eraser, FolderOpen, FolderPlus, Grid2x2, Group, Hand, Image as ImageIcon, Info, Moon, Music2, Palette, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
+import { CircleDot, FolderOpen, FolderPlus, Grid2x2, Group, Hand, Image as ImageIcon, Music2, Palette, Redo2, Settings2, Square, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
 
-import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type CanvasTheme } from "@/lib/canvas-theme";
+import { canvasThemes, type CanvasBackgroundMode, type CanvasTheme } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
 import type { CanvasLayoutAction } from "../utils/canvas-layout";
 
 export function CanvasToolbar({
     selectedCount,
-    nodeCount,
     canUndo,
     canRedo,
     backgroundMode,
@@ -29,14 +28,13 @@ export function CanvasToolbar({
     onAutoLayout,
     onAlign,
     onDelete,
-    onClear,
     onDeselect,
     onBackgroundModeChange,
     onShowImageInfoChange,
     onOpenMyAssets,
 }: {
     selectedCount: number;
-    nodeCount: number;
+    nodeCount?: number;
     canUndo: boolean;
     canRedo: boolean;
     backgroundMode: CanvasBackgroundMode;
@@ -55,7 +53,7 @@ export function CanvasToolbar({
     onAutoLayout: (scope: "selected" | "all") => void;
     onAlign: (action: CanvasLayoutAction) => void;
     onDelete: () => void;
-    onClear: () => void;
+    onClear?: () => void;
     onDeselect: () => void;
     onBackgroundModeChange: (mode: CanvasBackgroundMode) => void;
     onShowImageInfoChange: (show: boolean) => void;
@@ -63,7 +61,6 @@ export function CanvasToolbar({
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
     const colorTheme = useThemeStore((state) => state.theme);
-    const setTheme = useThemeStore((state) => state.setTheme);
     const theme = canvasThemes[colorTheme];
     const [hovered, setHovered] = useState<string | null>(null);
     const [tipX, setTipX] = useState(0);
@@ -72,7 +69,7 @@ export function CanvasToolbar({
         background: theme.toolbar.panel,
         borderColor: theme.toolbar.border,
         color: theme.toolbar.item,
-        boxShadow: colorTheme === "dark" ? "0 12px 32px rgba(0,0,0,.30)" : "0 8px 24px rgba(15,23,42,.08)",
+        boxShadow: colorTheme === "dark" ? "0 12px 32px rgba(0,0,0,.38)" : "0 8px 24px rgba(15,23,42,.09)",
     };
     const hoverStyle = { background: theme.toolbar.itemHover, color: theme.toolbar.activeText };
     const activeStyle = { background: theme.toolbar.activeBg, color: theme.toolbar.activeText };
@@ -136,7 +133,7 @@ export function CanvasToolbar({
     return (
         <div className="pointer-events-none absolute bottom-5 left-1/2 z-50 flex max-w-[calc(100%-32px)] -translate-x-1/2 justify-center">
             {tip ? <DockTip label={tip} x={tipX} theme={theme} /> : null}
-            <div ref={wrapRef} className="thin-scrollbar pointer-events-auto flex h-11 max-w-full items-center gap-1 overflow-x-auto rounded-full border px-2 backdrop-blur-md transition-all [&>*]:shrink-0" style={dockStyle}>
+            <div ref={wrapRef} className="thin-scrollbar pointer-events-auto flex h-11 max-w-full items-center gap-1 overflow-x-auto rounded-2xl border px-2 backdrop-blur-md transition-all [&>*]:shrink-0" style={dockStyle}>
                 <ToolbarButton id="tool-hand" label="选择模式" active={!selectedCount} hovered={hovered} activeStyle={activeStyle} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onDeselect}>
                     <Hand className="size-4" />
                 </ToolbarButton>
@@ -240,7 +237,7 @@ function ToolbarButton({
         <button
             type="button"
             disabled={disabled}
-            className={`relative flex size-8 items-center justify-center rounded-full transition-colors duration-150 ${disabled ? "opacity-35 cursor-not-allowed" : "cursor-pointer"}`}
+            className={`relative flex size-8 items-center justify-center rounded-xl transition-colors duration-150 ${disabled ? "opacity-35 cursor-not-allowed" : "cursor-pointer"}`}
             style={style}
             onMouseEnter={(e) => {
                 if (disabled) return;

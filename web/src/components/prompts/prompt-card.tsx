@@ -20,7 +20,7 @@ export function PromptCard({ prompt, favorite, revealed, onOpen, onFavorite, onR
 
     const stop = (event: MouseEvent) => event.stopPropagation();
     return (
-        <article className="hover-float-card group relative overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-[0_14px_38px_rgba(31,45,75,.07)] hover:border-primary/40 hover:shadow-[0_20px_48px_color-mix(in_srgb,var(--primary)_14%,transparent)]" onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+        <article className="studio-card-hover group relative flex flex-col overflow-hidden" onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
             <div role="button" tabIndex={0} className="block w-full cursor-pointer text-left" onClick={onOpen} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") onOpen(); }}>
                 <div className="relative aspect-[4/3] overflow-hidden bg-secondary">
                     {images.length ? images.map((src, index) => <img key={`${src}-${index}`} src={src} alt={index ? "" : prompt.title} loading="lazy" className={cn("absolute inset-0 size-full object-cover transition duration-500", imageIndex === index ? "scale-100 opacity-100" : "scale-[1.02] opacity-0", restricted && !revealed && "blur-2xl scale-110")} />) : <div className="grid size-full place-items-center text-muted-foreground"><FileText className="size-10" /></div>}
@@ -37,7 +37,7 @@ export function PromptCard({ prompt, favorite, revealed, onOpen, onFavorite, onR
                     <div className="mt-3 flex min-h-6 flex-wrap gap-1.5">{(prompt.tags || []).slice(0, 3).map((tag) => <span key={tag} className="rounded-md bg-secondary px-2 py-1 text-[10px] text-secondary-foreground">#{tag}</span>)}</div>
                 </div>
             </div>
-            <div className="flex items-center justify-between border-t border-border/70 px-4 py-3">
+            <div className="mt-auto flex items-center justify-between border-t border-border/70 px-4 py-2.5">
                 <button type="button" className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground transition hover:text-primary" onClick={(event) => { stop(event); onContributor(); }}><span className="grid size-6 shrink-0 place-items-center rounded-full bg-accent text-accent-foreground"><UserRound className="size-3.5" /></span><span className="truncate">{prompt.contributor || "匿名贡献者"}</span></button>
                 <button type="button" aria-label={favorite ? "取消收藏" : "收藏"} className={cn("grid size-8 shrink-0 place-items-center rounded-full transition", favorite ? "bg-amber-100 text-amber-500 dark:bg-amber-950/50" : "text-muted-foreground hover:bg-secondary hover:text-foreground")} onClick={(event) => { stop(event); onFavorite(); }}><Star className={cn("size-4", favorite && "fill-current")} /></button>
             </div>
