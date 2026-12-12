@@ -20,7 +20,6 @@ services:
       - ./data/backend:/app/data/backend
     environment:
       CANVAS_ALLOWED_HOSTS: ${CANVAS_ALLOWED_HOSTS:-}
-      CANVAS_PUBLIC_ORIGIN: ${CANVAS_PUBLIC_ORIGIN:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3001/api/internal/health',timeout=3)"]
       interval: 10s

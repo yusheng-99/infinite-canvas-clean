@@ -1,7 +1,7 @@
 "use client";
 
-import { App, Button, Form, Input, Modal, Progress, Segmented, Select, Switch, Tabs } from "antd";
-import { CircleAlert, Cloud, FileCode2, Play, Plus, RefreshCw, Trash2, Upload, Wifi } from "lucide-react";
+import { App, Button, Form, Grid, Input, Modal, Progress, Segmented, Select, Switch, Tabs } from "antd";
+import { CircleAlert, Cloud, Cpu, FileCode2, HardDrive, Network, Play, Plus, RefreshCw, Server, Settings, SlidersHorizontal, Trash2, Upload, Wifi } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -64,6 +64,7 @@ function createWebdavDomainProgress(): Record<AppSyncDomainKey, WebdavDomainProg
 export function AppConfigModal() {
     const { message } = App.useApp();
     const successSoundInputRef = useRef<HTMLInputElement>(null);
+    const { md } = Grid.useBreakpoint();
     const [activeTab, setActiveTab] = useState("channels");
     const [loadingChannelId, setLoadingChannelId] = useState("");
     const [testingWebdav, setTestingWebdav] = useState(false);
@@ -263,17 +264,12 @@ export function AppConfigModal() {
 
     return (
         <Modal
-            title={
-                <div>
-                    <div className="text-lg font-semibold">配置与用户偏好</div>
-                    <div className="mt-1 text-xs font-normal text-muted-foreground">渠道聚合、模型选择和同步偏好</div>
-                </div>
-            }
+            title={<div className="flex items-center gap-2.5 pb-3"><Settings className="size-5 text-primary" />配置与用户偏好</div>}
             open={isConfigOpen}
-            width={980}
+            width={1080}
             centered
             onCancel={() => setConfigDialogOpen(false)}
-            styles={{ body: { maxHeight: "72vh", overflowY: "auto", paddingRight: 12 } }}
+            styles={{ body: { borderBlock: "1px solid var(--border)", paddingBlock: 12 } }}
             footer={
                 <Button type="primary" onClick={finishConfig}>
                     完成
@@ -281,25 +277,25 @@ export function AppConfigModal() {
             }
         >
             <Tabs
+                tabPlacement={md ? "start" : "top"}
+                tabBarGutter={md ? 6 : 20}
+                styles={{ content: { height: md ? "min(65dvh, 680px)" : "58dvh", overflowY: "auto", paddingInlineEnd: 8 } }}
                 activeKey={activeTab}
                 onChange={setActiveTab}
                 items={[
-                    { key: "builtin", label: "内置反代", children: <BuiltinBackendPanel /> },
+                    { key: "builtin", label: "内置反代", icon: <Server className="inline size-4" />, children: <BuiltinBackendPanel /> },
                     {
                         key: "channels",
                         label: "渠道",
+                        icon: <Network className="inline size-4" />,
                         children: (
                             <Form layout="vertical" requiredMark={false}>
-                                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-secondary/35 p-3">
-                                    <div className="min-w-0 flex-1">
-                                        <div className="flex w-fit max-w-full flex-wrap items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-100">
-                                            <CircleAlert className="size-3.5 shrink-0" />
-                                            <span className="font-semibold">重要：</span>
-                                            <span>新增或拉取模型后，需要到“模型”Tab 选择可选项才会显示。</span>
-                                            <Button type="link" size="small" className="h-auto p-0 text-xs font-semibold text-amber-900 dark:text-amber-100" onClick={() => setActiveTab("models")}>
-                                                去模型设置
-                                            </Button>
-                                        </div>
+                                <div className="library-toolbar mb-4">
+                                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                                        <CircleAlert className="size-4 text-primary" />
+                                        新增或拉取后，请在
+                                        <button type="button" className="font-semibold text-primary hover:underline" onClick={() => setActiveTab("models")}>模型设置</button>
+                                        中勾选要使用的模型。
                                     </div>
                                     <div className="flex shrink-0 gap-2">
                                         <Button icon={<RefreshCw className="size-4" />} loading={Boolean(loadingChannelId)} onClick={() => void refreshAllModels()}>
@@ -318,7 +314,7 @@ export function AppConfigModal() {
                                         </section>
                                     ) : (
                                         <section key={channel.id} className="rounded-xl border border-border bg-card p-3.5">
-                                            <div className="mb-3 flex items-center justify-between gap-3">
+                                            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                                                 <div className="min-w-0">
                                                     <div className="truncate text-sm font-semibold">{channel.name || "未命名渠道"}</div>
                                                     <div className="mt-1 text-xs text-muted-foreground">
@@ -366,9 +362,10 @@ export function AppConfigModal() {
                     {
                         key: "models",
                         label: "模型",
+                        icon: <Cpu className="inline size-4" />,
                         children: (
                             <Form layout="vertical" requiredMark={false}>
-                                <div className="mb-4 rounded-xl border border-border bg-secondary/35 p-3.5">
+                                <div className="mb-4 rounded-xl bg-accent/60 p-3.5">
                                     <div className="text-sm font-semibold">默认模型和可选项</div>
                                     <div className="mt-1 text-xs leading-5 text-muted-foreground">可选项决定各处下拉框展示哪些模型；同名模型会以括号里的渠道名区分。</div>
                                 </div>
@@ -388,7 +385,7 @@ export function AppConfigModal() {
                                         </Form.Item>
                                     ))}
                                 </div>
-                                <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+                                <div className="mt-4 grid gap-4 md:grid-cols-2">
                                     {modelGroups.map((group) => (
                                         <Form.Item key={group.modelKey} label={group.defaultLabel} className="mb-0">
                                             <div className="flex gap-2">
@@ -408,9 +405,10 @@ export function AppConfigModal() {
                     {
                         key: "preferences",
                         label: "生成偏好",
+                        icon: <SlidersHorizontal className="inline size-4" />,
                         children: (
                             <Form layout="vertical" requiredMark={false}>
-                                <div className="grid gap-4 md:grid-cols-4">
+                                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                                     <Form.Item label="已有内容的节点再次生成时" extra="原地生成会替换当前内容；旧图不自动作为参考。" className="mb-4 md:col-span-2">
                                         <Select value={config.nodeRegenerateBehavior} options={[{ label: "新建节点", value: "new" }, { label: "原地重新生成", value: "overwrite" }]} onChange={(value) => updateConfig("nodeRegenerateBehavior", value)} />
                                     </Form.Item>
@@ -454,8 +452,8 @@ export function AppConfigModal() {
                                             onBlur={(event) => updateConfig("audioSpeed", normalizeAudioSpeedValue(event.target.value))}
                                         />
                                     </Form.Item>
-                                    <Form.Item label="生图成功音效" extra="成功时播放；失败不播放。留空使用内置提示音。" className="mb-4 md:col-span-4">
-                                        <div className="grid gap-2 md:grid-cols-[180px_1fr_auto_auto_auto]">
+                                    <Form.Item label="生图成功音效" extra="成功时播放；失败不播放。留空使用内置提示音。" className="mb-4 md:col-span-2 xl:col-span-4">
+                                        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-[150px_minmax(0,1fr)_auto_auto_auto]">
                                             <Segmented
                                                 block
                                                 value={config.imageSuccessSoundEnabled}
@@ -498,11 +496,13 @@ export function AppConfigModal() {
                     {
                         key: "storage",
                         label: "本地存储",
+                        icon: <HardDrive className="inline size-4" />,
                         children: <ConfigLocalStorage active={activeTab === "storage"} />,
                     },
                     {
                         key: "webdav",
                         label: "WebDAV",
+                        icon: <Cloud className="inline size-4" />,
                         children: (
                             <Form layout="vertical" requiredMark={false}>
                                 <section className="rounded-xl border border-border bg-card p-4">
@@ -564,7 +564,7 @@ export function AppConfigModal() {
                 okText="保存"
                 cancelText="取消"
             >
-                <div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs leading-5 text-blue-800 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-200">
+                <div className="mb-3 rounded-lg border border-primary/25 bg-accent/60 px-3 py-2 text-xs leading-5 text-accent-foreground">
                     脚本作为异步函数体运行，最后需要 return 结果；可使用 prompt、images、videos、audios、params、model、baseUrl、apiKey、http、request、poll、sleep、signal。视频脚本可在创建时返回 {"{ id }"}，查询时按 params.taskId 返回状态或视频结果，以支持刷新后续查。留空保存将恢复系统默认调用。
                 </div>
                 <div className="mb-3 flex flex-wrap gap-2">

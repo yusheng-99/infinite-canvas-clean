@@ -1,239 +1,144 @@
 "use client";
 
-import { Home, Menu, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
-import { motion } from "motion/react";
-import { Link, useLocation } from "react-router-dom";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useMatch } from "react-router-dom";
+import { ChevronRight, Menu, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
 
-import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
-import { AppConfigModal } from "@/components/layout/app-config-modal";
-import { CommandPalette } from "@/components/layout/command-palette";
-import { MobileNavDrawer } from "@/components/layout/mobile-nav-drawer";
-import { UserStatusActions } from "@/components/layout/user-status-actions";
+import { useCanvasStore } from "@/app/(user)/canvas/stores/use-canvas-store";
+import { useCanvasUiStore } from "@/app/(user)/canvas/stores/use-canvas-ui-store";
+import { StudioMark } from "@/components/studio-art";
+import { navigationTools } from "@/constant/navigation-tools";
 import { cn } from "@/lib/utils";
 import { useBuiltinStore } from "@/stores/use-builtin-store";
 import { modelOptionName, useConfigStore } from "@/stores/use-config-store";
+import { AppConfigModal } from "./app-config-modal";
+import { CommandPalette } from "./command-palette";
+import { GitHubLink } from "./github-link";
+import { MobileNavDrawer, WorkspaceLinks } from "./mobile-nav-drawer";
+import { UserStatusActions } from "./user-status-actions";
+import { VersionReleaseModal } from "./version-release-modal";
 
-const navGroups = [
-    { label: "创作", slugs: ["canvas", "image", "video"] },
-    { label: "资源", slugs: ["assets", "generated", "gallery", "prompts"] },
-] as const;
 const SIDEBAR_COLLAPSED_KEY = "infinite-canvas:sidebar_collapsed";
-
-function LogoIcon({ small = false }: { small?: boolean }) {
-    return (
-        <span className={cn("grid shrink-0 place-items-center rounded-[10px] bg-primary text-primary-foreground", small ? "size-7" : "size-8")}>
-            <span
-                className={cn("shrink-0 bg-current", small ? "size-3" : "size-3.5")}
-                style={{
-                    mask: "url(/logo.svg) center / contain no-repeat",
-                    WebkitMask: "url(/logo.svg) center / contain no-repeat",
-                }}
-            />
-        </span>
-    );
-}
+const shortcut = /Mac|iPad|iPhone/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 
 export function AppTopNav() {
-    const pathname = useLocation().pathname;
-    const [mobileNavOpen, setMobileNavOpen] = useState(false);
+    const { pathname } = useLocation();
+    const canvasId = useMatch("/canvas/:id")?.params.id;
+    const [lastCanvasId, setLastCanvasId] = useState<string>();
+    const targetId = canvasId ?? lastCanvasId;
+    const canResume = useCanvasStore((state) => Boolean(targetId && state.hydrated && state.projects.some((p) => p.id === targetId)));
+    const canvasHref = canResume && targetId ? `/canvas/${encodeURIComponent(targetId)}` : "/canvas";
+    const hidden = useCanvasUiStore((state) => state.desktopSidebarHidden);
+    const mobileNavOpen = useCanvasUiStore((state) => state.mobileNavOpen);
+    const setMobileNavOpen = useCanvasUiStore((state) => state.setMobileNavOpen);
     const [commandOpen, setCommandOpen] = useState(false);
-    const [collapsed, setCollapsed] = useState(() => {
-        try { return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1"; } catch { return false; }
-    });
+    const [collapsed, setCollapsed] = useState(() => localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1");
     const reachable = useBuiltinStore((state) => state.reachable);
-    const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
-    const defaultImageModel = useConfigStore((state) => state.config.imageModel);
-    const isHome = pathname === "/";
-    const isCanvasEditor = /^\/canvas\/[^/]+/.test(pathname);
-    const slug = pathname.split("/").filter(Boolean)[0];
-    const activeToolSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
+    const openConfig = useConfigStore((state) => state.openConfigDialog);
+    const config = useConfigStore((state) => state.config);
+    const channels = config.channels.filter((channel) => channel.models.length && (channel.builtinSource ? reachable : channel.baseUrl.trim() && channel.apiKey.trim()));
+    const title = navigationTools.find((tool) => tool.slug === pathname.split("/")[1])?.label ?? "工作台";
+    const status = reachable ? "内置服务在线" : "内置服务未连接";
+    const model = config.imageModel ? modelOptionName(config.imageModel) : "未选生图模型";
+
+    useEffect(() => {
+        if (canvasId && canResume) setLastCanvasId(canvasId);
+    }, [canvasId, canResume]);
 
     const toggleCollapsed = () => {
-        setCollapsed((current) => {
-            const next = !current;
-            try { window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0"); } catch {}
-            return next;
-        });
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "0" : "1");
+        setCollapsed(!collapsed);
     };
 
-    if (isCanvasEditor) {
-        return (
-            <>
-                <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} />
-                <MobileNavDrawer open={mobileNavOpen} isHome={isHome} activeToolSlug={activeToolSlug} onClose={() => setMobileNavOpen(false)} />
-                <AppConfigModal />
-            </>
-        );
-    }
+    const search = (
+        <button
+            type="button"
+            aria-label="搜索画布与功能"
+            title={`搜索画布与功能（${shortcut}）`}
+            onClick={() => setCommandOpen(true)}
+            className={cn(
+                "flex h-9 items-center rounded-full text-[13px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
+                canvasId && collapsed ? "w-full justify-center" : "w-9 justify-center gap-2 sm:w-auto sm:justify-start sm:border sm:border-border sm:bg-card sm:pr-2 sm:pl-3.5",
+                !canvasId && "sm:min-w-60",
+            )}
+        >
+            <Search className="size-[17px] shrink-0" />
+            {!(canvasId && collapsed) && (
+                <>
+                    <span className="hidden flex-1 text-left sm:block">{canvasId ? "搜索" : "搜索画布或功能"}</span>
+                    <kbd className="hidden rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px] leading-4 sm:block">{shortcut}</kbd>
+                </>
+            )}
+        </button>
+    );
 
     return (
         <>
-            {/* 移动端顶部条 */}
-            <div className="flex h-13 shrink-0 items-center justify-between border-b border-border/60 px-3 md:hidden">
-                <div className="flex items-center gap-1">
-                    <button
-                        type="button"
-                        className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-secondary hover:text-foreground"
-                        onClick={() => setMobileNavOpen(true)}
-                        aria-label="打开导航菜单"
-                        title="导航菜单"
-                    >
-                        <Menu className="size-4" />
-                    </button>
-                    <button
-                        type="button"
-                        className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-secondary hover:text-foreground"
-                        onClick={() => setCommandOpen(true)}
-                        aria-label="快速跳转"
-                        title="快速跳转 (Ctrl+K)"
-                    >
-                        <Search className="size-4" />
-                    </button>
-                </div>
-                <Link to="/" className="flex items-center gap-2 text-sm font-semibold tracking-tight text-foreground">
-                    <LogoIcon small />
-                    <span>无限画布</span>
-                </Link>
-                <div className="flex items-center">
-                    <UserStatusActions />
-                </div>
-            </div>
-
-            {/* 桌面左侧栏 */}
-            <aside className={cn("hidden h-full shrink-0 flex-col py-3.5 transition-[width] duration-200 md:flex", collapsed ? "w-[68px] px-2.5" : "w-[228px] px-3.5")}>
-                <div className={cn("mb-3 flex items-center gap-2", collapsed ? "justify-center" : "justify-between px-1")}>
-                    <Link to="/" className="flex min-w-0 items-center gap-2.5 transition hover:opacity-85" title="工作室首页">
-                        <LogoIcon />
-                        {!collapsed ? (
-                            <span className="min-w-0 leading-tight">
-                                <span className="block truncate text-[14px] font-bold tracking-tight text-foreground">无限画布</span>
-                                <span className="block font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">Studio</span>
-                            </span>
-                        ) : null}
+            <aside
+                id="app-desktop-sidebar"
+                data-canvas-no-zoom
+                className={cn(
+                    "col-start-1 row-span-2 row-start-1 hidden min-h-0 flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-200",
+                    !(canvasId && hidden) && "md:flex",
+                    collapsed ? "w-[72px] px-3" : "w-[196px] px-3 xl:w-[220px] xl:px-4",
+                )}
+            >
+                <div className={cn("flex shrink-0 items-center", collapsed ? "flex-col gap-2 py-4" : "h-20 justify-between pl-1")}>
+                    <Link to="/" className="flex items-center gap-2 text-foreground" aria-label="无限画布首页">
+                        <StudioMark className="w-11 shrink-0 -rotate-6" />
+                        {!collapsed && <span className="whitespace-nowrap font-heading text-[18px] font-bold tracking-[.025em]">无限画布</span>}
                     </Link>
-                    {!collapsed ? (
-                        <button
-                            type="button"
-                            onClick={toggleCollapsed}
-                            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-secondary hover:text-foreground"
-                            title="收起侧边栏"
-                            aria-label="收起侧边栏"
-                        >
-                            <PanelLeftClose className="size-4" />
-                        </button>
-                    ) : null}
+                    <button type="button" className="icon-button size-8" onClick={toggleCollapsed} title={collapsed ? "展开侧栏" : "收起侧栏"} aria-label={collapsed ? "展开侧栏" : "收起侧栏"}>
+                        {collapsed ? <PanelLeftOpen className="size-[17px]" /> : <PanelLeftClose className="size-[17px]" />}
+                    </button>
                 </div>
-
-                {collapsed ? (
+                {canvasId && <div className="mb-3 grid">{search}</div>}
+                <WorkspaceLinks canvasHref={canvasHref} collapsed={collapsed} />
+                <div className="mt-3 flex shrink-0 flex-col gap-3 pb-4">
                     <button
                         type="button"
-                        onClick={toggleCollapsed}
-                        className="mb-3 flex h-8 w-full items-center justify-center rounded-lg text-muted-foreground transition hover:bg-secondary hover:text-foreground"
-                        title="展开侧边栏"
-                        aria-label="展开侧边栏"
+                        onClick={() => openConfig(false)}
+                        title={`${status} · ${channels.length} 个可用渠道 · ${model}`}
+                        className={cn("flex items-center rounded-xl text-left transition hover:bg-secondary", collapsed ? "h-10 justify-center" : "gap-2.5 border border-border bg-card px-3 py-3 shadow-[var(--paper-shadow)]")}
                     >
-                        <PanelLeftOpen className="size-4" />
-                    </button>
-                ) : null}
-
-                <button
-                    type="button"
-                    onClick={() => setCommandOpen(true)}
-                    className={cn(
-                        "mb-4 flex h-8 items-center rounded-lg border border-border bg-card/80 text-xs text-muted-foreground transition hover:border-primary/40 hover:text-foreground",
-                        collapsed ? "justify-center px-0" : "justify-between px-2.5",
-                    )}
-                    title="快速跳转与操作 (Ctrl+K)"
-                >
-                    <span className="flex items-center gap-2">
-                        <Search className="size-3.5 shrink-0" />
-                        {!collapsed ? <span>快速跳转…</span> : null}
-                    </span>
-                    {!collapsed ? <kbd className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">⌘K</kbd> : null}
-                </button>
-
-                <nav className="hide-scrollbar flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto">
-                    <Link
-                        to="/"
-                        title={collapsed ? "工作台首页" : undefined}
-                        className={cn(
-                            "group relative flex items-center rounded-lg py-2 text-[14px] transition-colors",
-                            collapsed ? "justify-center px-0" : "gap-2.5 px-2.5",
-                            isHome ? "font-semibold text-primary" : "font-medium text-muted-foreground hover:bg-secondary/80 hover:text-foreground",
+                        <span className={cn("size-2 shrink-0 rounded-full ring-4", reachable ? "bg-emerald-500 ring-emerald-500/10" : "bg-amber-500 ring-amber-500/10")} />
+                        {!collapsed && (
+                            <>
+                                <span className="min-w-0 flex-1">
+                                    <span className="block text-[13px] font-medium">{status}</span>
+                                    <span className="mt-1 block truncate text-[11px] text-muted-foreground">{channels.length} 渠道 · {model}</span>
+                                </span>
+                                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                            </>
                         )}
-                    >
-                        {isHome ? (
-                            <motion.span
-                                layoutId="nav-active-pill"
-                                className="absolute inset-0 rounded-lg bg-primary/10 ring-1 ring-primary/20"
-                                transition={{ type: "spring", stiffness: 450, damping: 36 }}
-                            />
-                        ) : null}
-                        <Home className={cn("relative z-10 size-[17px] shrink-0", isHome ? "text-primary" : "text-muted-foreground group-hover:text-foreground")} />
-                        {!collapsed ? <span className="relative z-10 truncate">工作台首页</span> : null}
-                    </Link>
-
-                    {navGroups.map((group) => (
-                        <div key={group.label} className="flex flex-col gap-1">
-                            {!collapsed ? <span className="mb-0.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/75">{group.label}</span> : <div className="mx-2 my-1 h-px bg-border/70" />}
-                            {group.slugs.map((slug) => {
-                                const tool = navigationTools.find((item) => item.slug === slug)!;
-                                const Icon = tool.icon;
-                                const active = tool.slug === activeToolSlug;
-                                return (
-                                    <Link
-                                        key={tool.slug}
-                                        to={`/${tool.slug}`}
-                                        title={collapsed ? tool.label : undefined}
-                                        className={cn(
-                                            "group relative flex items-center rounded-lg py-2 text-[14px] transition-colors",
-                                            collapsed ? "justify-center px-0" : "gap-2.5 px-2.5",
-                                            active ? "font-semibold text-primary" : "font-medium text-muted-foreground hover:bg-secondary/80 hover:text-foreground",
-                                        )}
-                                    >
-                                        {active ? (
-                                            <motion.span
-                                                layoutId="nav-active-pill"
-                                                className="absolute inset-0 rounded-lg bg-primary/10 ring-1 ring-primary/20"
-                                                transition={{ type: "spring", stiffness: 450, damping: 36 }}
-                                            />
-                                        ) : null}
-                                        <Icon className={cn("relative z-10 size-[17px] shrink-0", active ? "text-primary" : "text-muted-foreground group-hover:text-foreground")} />
-                                        {!collapsed ? <span className="relative z-10 truncate">{tool.label}</span> : null}
-                                    </Link>
-                                );
-                            })}
-                        </div>
-                    ))}
-                </nav>
-
-                <div className="mt-3 space-y-2 border-t border-border/70 pt-3">
-                    <button
-                        type="button"
-                        onClick={() => openConfigDialog(false)}
-                        className={cn(
-                            "flex w-full items-center rounded-lg border border-border/80 bg-card/70 py-1.5 text-left text-xs transition hover:border-primary/40",
-                            collapsed ? "justify-center px-0" : "gap-2 px-2.5",
-                        )}
-                        title={reachable ? "内置后端已连接" : "内置后端未连接 · 点击配置"}
-                    >
-                        <span className={cn("size-2 shrink-0 rounded-full", reachable ? "bg-emerald-500" : "bg-amber-500")} />
-                        {!collapsed ? (
-                            <span className="min-w-0 flex-1">
-                                <span className="block truncate font-medium text-foreground">{reachable ? "内置后端就绪" : "仅外部渠道"}</span>
-                                <span className="block truncate font-mono text-[10px] text-muted-foreground">{defaultImageModel ? modelOptionName(defaultImageModel) : "未选默认模型"}</span>
-                            </span>
-                        ) : null}
                     </button>
-                    <div className={cn("flex items-center", collapsed ? "flex-col gap-1" : "justify-center px-1")}>
-                        <UserStatusActions />
+                    <div className={cn("flex items-center border-t border-border pt-3", collapsed ? "flex-col gap-1" : "justify-between px-1")}>
+                        <VersionReleaseModal />
+                        <GitHubLink />
                     </div>
                 </div>
             </aside>
 
+            {!canvasId && (
+                <header className="app-page-container col-start-2 row-start-1 flex h-16 items-center justify-between gap-2 pb-0 md:h-20 xl:h-[88px]">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                        <button type="button" className="icon-button -ml-2 md:hidden" onClick={() => setMobileNavOpen(true)} aria-label="打开导航">
+                            <Menu className="size-5" />
+                        </button>
+                        <h1 className="truncate text-[20px] font-bold tracking-tight md:text-2xl">{title}</h1>
+                        <svg aria-hidden="true" className="-mt-3 w-4 shrink-0 text-primary max-[360px]:hidden sm:w-5" viewBox="0 0 22 22">
+                            <path d="M3 11L5 3M9 14L17 6M11 20L20 18" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+                        </svg>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1 sm:gap-4">
+                        {search}
+                        <UserStatusActions />
+                    </div>
+                </header>
+            )}
+
             <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} />
-            <MobileNavDrawer open={mobileNavOpen} isHome={isHome} activeToolSlug={activeToolSlug} onClose={() => setMobileNavOpen(false)} />
+            <MobileNavDrawer canvasHref={canvasHref} open={mobileNavOpen} onClose={() => setMobileNavOpen(false)} />
             <AppConfigModal />
         </>
     );

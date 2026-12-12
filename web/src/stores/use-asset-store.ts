@@ -2,9 +2,10 @@
 
 import { create } from "zustand";
 import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
-import localforage from "localforage";
 
 import { nanoid } from "nanoid";
+import { useStudioDraftStore } from "@/stores/use-studio-draft";
+import { createLocalKvStore, isWorkspaceMediaMigrating } from "@/lib/local-storage-client";
 import { localForageStorage } from "@/lib/localforage-storage";
 import { cleanupUnusedImages, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { cleanupUnusedMedia, resolveMediaUrl } from "@/services/file-storage";
@@ -41,8 +42,8 @@ type AssetStore = {
 };
 
 const ASSET_STORE_KEY = "infinite-canvas:asset_store";
-const imageLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
-const videoLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
+const imageLogStore = createLocalKvStore("image_generation_logs");
+const videoLogStore = createLocalKvStore("video_generation_logs");
 
 const assetStorage: PersistStorage<AssetStore> = {
     getItem: async (name) => {
@@ -110,8 +111,10 @@ export const useAssetStore = create<AssetStore>()(
             replaceAssets: (assets) => set({ assets }),
             cleanupImages: (extra) => {
                 window.setTimeout(async () => {
+                    if (isWorkspaceMediaMigrating()) return;
                     const { useCanvasStore } = await import("@/app/(user)/canvas/stores/use-canvas-store");
                     const { useGalleryStore } = await import("@/stores/use-gallery-store");
+                    if (!get().hydrated || !useCanvasStore.getState().hydrated || !useGalleryStore.getState().hydrated) return;
                     const imageLogs: unknown[] = [];
                     const videoLogs: unknown[] = [];
                     await imageLogStore.iterate((log) => {
@@ -120,7 +123,8 @@ export const useAssetStore = create<AssetStore>()(
                     await videoLogStore.iterate((log) => {
                         videoLogs.push(log);
                     });
-                    const usedData = { assets: get().assets, projects: useCanvasStore.getState().projects, imageLogs, videoLogs, gallery: useGalleryStore.getState().items, extra };
+                    const canvasState = useCanvasStore.getState();
+                    const usedData = { drafts: useStudioDraftStore.getState(), assets: get().assets, projects: canvasState.projects, deletedProjects: canvasState.deletedProjects, imageLogs, videoLogs, gallery: useGalleryStore.getState().items, extra };
                     await cleanupUnusedImages(usedData);
                     await cleanupUnusedMedia(usedData);
                 }, 0);

@@ -1,4 +1,4 @@
-import { modelOptionName, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
+import { modelOptionName, resolveModelChannel, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
@@ -57,8 +57,13 @@ const seedancePixels = {
 } as const;
 
 export function isSeedanceVideoConfig(config: AiConfig | Pick<AiConfig, "model" | "videoModel" | "baseUrl">) {
-    const requestConfig = "channels" in config ? resolveModelRequestConfig(config, config.model || config.videoModel) : config;
-    return isSeedanceVideoModel(modelOptionName(requestConfig.model || requestConfig.videoModel)) || isArkPlanBaseUrl(requestConfig.baseUrl);
+    const value = config.model || config.videoModel;
+    if ("channels" in config) {
+        const channel = resolveModelChannel(config, value);
+        if (!channel) return false;
+        return isSeedanceVideoModel(modelOptionName(value)) || isArkPlanBaseUrl(channel.baseUrl);
+    }
+    return isSeedanceVideoModel(modelOptionName(value)) || isArkPlanBaseUrl(config.baseUrl);
 }
 
 export function isSeedanceVideoModel(model: string) {

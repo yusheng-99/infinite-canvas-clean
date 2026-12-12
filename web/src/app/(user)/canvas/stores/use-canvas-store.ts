@@ -26,7 +26,7 @@ type CanvasStore = {
     deletedProjects: CanvasDeletedProject[];
     imagePreviews: Record<string, string>;
     setImagePreview: (nodeId: string, dataUrl?: string) => void;
-    createProject: (title?: string) => string;
+    createProject: (title?: string, nodes?: CanvasNodeData[]) => string;
     importProject: (project: Partial<CanvasProject>) => string;
     openProject: (id: string) => CanvasProject | null;
     renameProject: (id: string, title: string) => void;
@@ -76,7 +76,7 @@ export const useCanvasStore = create<CanvasStore>()(
                 else delete imagePreviews[nodeId];
                 return { imagePreviews };
             }),
-            createProject: (title = "未命名画布") => {
+            createProject: (title = "未命名画布", nodes = []) => {
                 const now = new Date().toISOString();
                 const id = nanoid();
                 const project: CanvasProject = {
@@ -84,7 +84,7 @@ export const useCanvasStore = create<CanvasStore>()(
                     title,
                     createdAt: now,
                     updatedAt: now,
-                    nodes: [],
+                    nodes,
                     connections: [],
                     backgroundMode: "lines",
                     showImageInfo: false,

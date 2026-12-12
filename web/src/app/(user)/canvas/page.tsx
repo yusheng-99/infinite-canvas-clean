@@ -2,9 +2,10 @@
 
 import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { App, Button, Input, Select } from "antd";
-import { Download, FileUp, LayoutGrid, List, Plus, Search, Trash2 } from "lucide-react";
+import { App, Button, Input, Segmented, Select } from "antd";
+import { Download, FileUp, LayoutGrid, List, Plus, Search, Trash2, Workflow } from "lucide-react";
 
+import { PageSketch } from "@/components/studio-art";
 import { readZip } from "@/lib/zip";
 import { setMediaBlob } from "@/services/file-storage";
 import { setImageBlob } from "@/services/image-storage";
@@ -26,6 +27,7 @@ export default function CanvasPage() {
     const createProject = useCanvasStore((state) => state.createProject);
     const importProject = useCanvasStore((state) => state.importProject);
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
+    const removeSelectedIds = useCanvasUiStore((state) => state.removeSelectedProjectIds);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
 
     const [searchQuery, setSearchQuery] = useState("");
@@ -81,99 +83,79 @@ export default function CanvasPage() {
 
     return (
         <main className="app-page thin-scrollbar">
-            <div className="app-page-container flex flex-col gap-6">
-                <header className="flex flex-wrap items-end justify-between gap-4 border-b border-border/70 pb-5">
-                    <div>
-                        <p className="page-eyebrow">CANVAS PROJECTS</p>
-                        <h1 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">我的画布</h1>
-                        <p className="mt-1.5 text-sm text-muted-foreground">{projects.length ? `${projects.length} 个本地项目，支持节点流编排与 ZIP 导出恢复。` : "从一个空白画布开始创作。"}</p>
+            <div className="app-page-container flex min-h-full flex-col gap-5">
+                <header className="library-toolbar">
+                    <div className="w-full sm:max-w-xs">
+                        <Input
+                            placeholder="搜索画布名称"
+                            prefix={<Search className="size-4 text-muted-foreground" />}
+                            value={searchQuery}
+                            onChange={(event) => setSearchQuery(event.target.value)}
+                            allowClear
+                        />
                     </div>
-                    <div className="flex items-center gap-2">
-                        {selectedIds.length ? (
-                            <>
-                                <Button disabled={!hydrated} icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects(projects.filter((project) => selectedIds.includes(project.id)), `无限画布-${selectedIds.length}个项目`)}>
-                                    导出选中 ({selectedIds.length})
-                                </Button>
-                                <Button disabled={!hydrated} danger icon={<Trash2 className="size-4" />} onClick={() => setDeleteIds(selectedIds)}>
-                                    删除选中 ({selectedIds.length})
-                                </Button>
-                            </>
-                        ) : null}
-                        <Button disabled={!hydrated} icon={<FileUp className="size-4" />} onClick={() => inputRef.current?.click()}>
-                            导入画布
-                        </Button>
-                        <Button disabled={!hydrated} type="primary" icon={<Plus className="size-4" />} onClick={createAndEnter}>
-                            新建画布
-                        </Button>
+                    <div className="flex flex-wrap gap-2">
+                        <Button disabled={!hydrated} icon={<FileUp className="size-4" />} onClick={() => inputRef.current?.click()}>导入画布</Button>
+                        <Button disabled={!hydrated} type="primary" icon={<Plus className="size-4" />} onClick={createAndEnter}>新建画布</Button>
                     </div>
                 </header>
 
-                {projects.length > 0 ? (
-                    <div className="studio-card flex flex-wrap items-center justify-between gap-3 p-3">
-                        <div className="flex min-w-[240px] flex-1 items-center gap-2">
-                            <Input
-                                placeholder="搜索画布名称..."
-                                prefix={<Search className="size-4 text-muted-foreground" />}
-                                value={searchQuery}
-                                onChange={(e) => setSearchQuery(e.target.value)}
-                                allowClear
-                                className="max-w-md"
-                            />
-                        </div>
-                        <div className="flex items-center gap-2">
+                {projects.length > 0 && (
+                    <div className="library-toolbar">
+                        {selectedIds.length ? (
+                            <div className="flex flex-wrap items-center gap-2 text-sm">
+                                <button className="mr-1 text-primary" type="button" onClick={() => removeSelectedIds(selectedIds)}>取消选择 ({selectedIds.length})</button>
+                                <Button icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects(projects.filter((project) => selectedIds.includes(project.id)), `无限画布-${selectedIds.length}个项目`)}>导出</Button>
+                                <Button danger icon={<Trash2 className="size-4" />} onClick={() => setDeleteIds(selectedIds)}>删除</Button>
+                            </div>
+                        ) : (
+                            <span className="text-sm text-muted-foreground">{searchQuery.trim() ? "搜索结果" : "全部画布"} · {filteredProjects.length}</span>
+                        )}
+                        <div className="flex items-center gap-3">
                             <Select
+                                aria-label="画布排序"
                                 value={sortBy}
-                                onChange={(val) => setSortBy(val)}
+                                onChange={setSortBy}
                                 options={[
                                     { label: "最近更新", value: "updated-desc" },
                                     { label: "最早更新", value: "updated-asc" },
                                     { label: "按名称", value: "title-asc" },
                                     { label: "节点数量", value: "nodes-desc" },
                                 ]}
-                                className="w-32"
+                                variant="borderless"
+                                className="w-28"
                             />
-                            <div className="flex items-center rounded-lg border border-border bg-secondary/70 p-0.5">
-                                <button
-                                    type="button"
-                                    onClick={() => setViewMode("grid")}
-                                    className={`rounded-md p-1.5 transition-colors ${viewMode === "grid" ? "bg-card text-primary shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
-                                    aria-label="网格视图"
-                                >
-                                    <LayoutGrid className="size-4" />
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setViewMode("list")}
-                                    className={`rounded-md p-1.5 transition-colors ${viewMode === "list" ? "bg-card text-primary shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
-                                    aria-label="列表视图"
-                                >
-                                    <List className="size-4" />
-                                </button>
-                            </div>
+                            <Segmented
+                                value={viewMode}
+                                onChange={(mode) => setViewMode(mode as typeof viewMode)}
+                                options={[
+                                    { value: "grid", icon: <LayoutGrid aria-label="网格视图" className="size-4" /> },
+                                    { value: "list", icon: <List aria-label="列表视图" className="size-4" /> },
+                                ]}
+                            />
                         </div>
                     </div>
-                ) : null}
+                )}
 
                 {!hydrated ? (
-                    <section className="studio-well flex min-h-[360px] items-center justify-center text-sm text-muted-foreground">正在加载画布...</section>
+                    <section className="studio-well">正在加载画布...</section>
                 ) : filteredProjects.length ? (
-                    <div className={viewMode === "grid" ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" : "flex flex-col gap-2.5"}>
+                    <div className={viewMode === "grid" ? "content-fade-in grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" : "flex flex-col gap-2.5"}>
                         {filteredProjects.map((project) => (
                             <CanvasProjectCard key={project.id} project={project} viewMode={viewMode} />
                         ))}
                     </div>
                 ) : projects.length ? (
-                    <section className="studio-well flex min-h-[260px] flex-col items-center justify-center text-center">
+                    <section className="studio-well">
                         <p className="text-base text-muted-foreground">没有找到匹配「{searchQuery}」的画布</p>
                         <Button className="mt-4" onClick={() => setSearchQuery("")}>清空搜索</Button>
                     </section>
                 ) : (
-                    <section className="studio-well flex min-h-[400px] flex-col items-center justify-center text-center">
-                        <h2 className="text-lg font-medium">还没有画布</h2>
-                        <p className="mt-2 text-sm text-muted-foreground">新建一个画布后，就可以独立保存节点、连线和画布外观。</p>
-                        <Button type="primary" className="mt-6" icon={<Plus className="size-4" />} onClick={createAndEnter}>
-                            新建画布
-                        </Button>
+                    <section className="dot-surface flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border border-border bg-card/55 p-6 text-center">
+                        <PageSketch icon={Workflow} className="w-[clamp(9rem,24vh,13rem)]" />
+                        <h2 className="text-xl font-semibold">创建第一张画布</h2>
+                        <p className="max-w-xs text-sm leading-6 text-muted-foreground">连接文字、图片和视频节点，或从 ZIP 文件导入已有项目。</p>
+                        <Button type="primary" size="large" icon={<Plus className="size-4" />} onClick={createAndEnter}>新建画布</Button>
                     </section>
                 )}
             </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
 import { Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, LayoutGrid, MessageSquare, Minus, Music2, Pencil, Plus, RefreshCw, Send, Settings2, Trash2, Upload, Video } from "lucide-react";
 
@@ -15,6 +15,7 @@ import { IMAGE_QUICK_TOOLS_STORAGE_KEY, buildImageToolbarTools, defaultImageQuic
 type CanvasNodeHoverToolbarProps = {
     node: CanvasNodeData | null;
     viewport: ViewportTransform;
+    containerSize: { width: number; height: number };
     onInfo: (node: CanvasNodeData) => void;
     onEditText: (node: CanvasNodeData) => void;
     onDecreaseFont: (node: CanvasNodeData) => void;
@@ -30,7 +31,6 @@ type CanvasNodeHoverToolbarProps = {
     onCrop: (node: CanvasNodeData) => void;
     onSplit: (node: CanvasNodeData) => void;
     onUpscale: (node: CanvasNodeData) => void;
-    onSuperResolve: (node: CanvasNodeData) => void;
     onAngle: (node: CanvasNodeData) => void;
     onViewImage: (node: CanvasNodeData) => void;
     onReversePrompt: (node: CanvasNodeData) => void;
@@ -52,6 +52,7 @@ type ToolbarTool = {
 export function CanvasNodeHoverToolbar({
     node,
     viewport,
+    containerSize,
     onInfo,
     onEditText,
     onDecreaseFont,
@@ -67,7 +68,6 @@ export function CanvasNodeHoverToolbar({
     onCrop,
     onSplit,
     onUpscale,
-    onSuperResolve,
     onAngle,
     onViewImage,
     onReversePrompt,
@@ -80,6 +80,7 @@ export function CanvasNodeHoverToolbar({
     const [draftImageToolIds, setDraftImageToolIds] = useState<ImageQuickToolId[]>(defaultImageQuickToolIds);
     const [draftShowImageToolLabels, setDraftShowImageToolLabels] = useState(true);
     const [imageToolSettingsOpen, setImageToolSettingsOpen] = useState(false);
+    const toolbarRef = useRef<HTMLDivElement>(null);
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const { message } = App.useApp();
@@ -102,20 +103,16 @@ export function CanvasNodeHoverToolbar({
         setImageToolSettingsOpen(false);
     }, [node?.id]);
 
-    if (!node) return null;
-
-    const left = viewport.x + (node.position.x + node.width / 2) * viewport.k;
-    const top = viewport.y + node.position.y * viewport.k - 14;
-    const isImage = node.type === CanvasNodeType.Image;
-    const isVideo = node.type === CanvasNodeType.Video;
-    const isAudio = node.type === CanvasNodeType.Audio;
-    const hasImage = isImage && Boolean(node.metadata?.content);
-    const hasVideo = isVideo && Boolean(node.metadata?.content);
-    const hasAudio = isAudio && Boolean(node.metadata?.content);
-    const isText = node.type === CanvasNodeType.Text;
-    const isConfig = node.type === CanvasNodeType.Config;
-    const canOpenDialog = isText || hasImage || isVideo;
-    const canRetry = node.metadata?.status === "error";
+    const isImage = node?.type === CanvasNodeType.Image;
+    const isVideo = node?.type === CanvasNodeType.Video;
+    const isAudio = node?.type === CanvasNodeType.Audio;
+    const hasImage = Boolean(isImage && node?.metadata?.content);
+    const hasVideo = Boolean(isVideo && node?.metadata?.content);
+    const hasAudio = Boolean(isAudio && node?.metadata?.content);
+    const isText = node?.type === CanvasNodeType.Text;
+    const isConfig = node?.type === CanvasNodeType.Config;
+    const canOpenDialog = Boolean(isText || hasImage || isVideo);
+    const canRetry = node?.metadata?.status === "error";
     const quickImageToolIdSet = new Set(quickImageToolIds);
     const copyImagePrompt = (target: CanvasNodeData) => {
         const prompt = target.metadata?.prompt?.trim();
@@ -125,7 +122,7 @@ export function CanvasNodeHoverToolbar({
         }
         copyText(prompt, "提示词已复制");
     };
-    const imageTools = buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onCrop, onSplit, onUpscale, onSuperResolve, onAngle, onViewImage, onCopyPrompt: copyImagePrompt, onReversePrompt });
+    const imageTools = node ? buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onCrop, onSplit, onUpscale, onAngle, onViewImage, onCopyPrompt: copyImagePrompt, onReversePrompt }) : [];
 
     function openImageToolSettings() {
         setDraftImageToolIds(quickImageToolIds);
@@ -133,11 +130,14 @@ export function CanvasNodeHoverToolbar({
         setImageToolSettingsOpen(true);
     }
 
-    const baseToolbarTools: ToolbarTool[] = [
-        { id: "info", title: "查看节点信息", label: "信息", icon: <Info className="size-4" />, onClick: () => onInfo(node) },
-        { id: "delete", title: "移除节点", label: "删除", icon: <Trash2 className="size-4" />, onClick: () => onDelete(node), danger: true },
-    ];
-    const nodeToolbarTools: ToolbarTool[] = [
+    const baseToolbarTools: ToolbarTool[] = node
+        ? [
+              { id: "info", title: "查看节点信息", label: "信息", icon: <Info className="size-4" />, onClick: () => onInfo(node) },
+              { id: "delete", title: "移除节点", label: "删除", icon: <Trash2 className="size-4" />, onClick: () => onDelete(node), danger: true },
+          ]
+        : [];
+    const nodeToolbarTools: ToolbarTool[] = node
+        ? [
         ...(canRetry ? [{ id: "retry", title: "重新生成", label: "重试", icon: <RefreshCw className="size-4" />, onClick: () => onRetry(node) }] : []),
         ...(hasImage || hasVideo || isText ? [{ id: "saveAsset", title: "加入我的素材", label: "存素材", icon: <FolderPlus className="size-4" />, onClick: () => onSaveAsset(node) }] : []),
         ...(hasImage ? [{ id: "saveGallery", title: "加入画廊", label: "入画廊", icon: <LayoutGrid className="size-4" />, onClick: () => onSaveGallery(node) }] : []),
@@ -153,9 +153,33 @@ export function CanvasNodeHoverToolbar({
         ...(isVideo ? [{ id: "uploadVideo", title: hasVideo ? "替换视频" : "上传视频", label: hasVideo ? "替换视频" : "上传视频", icon: <Video className="size-4" />, onClick: () => onUpload(node) }] : []),
         ...(isAudio ? [{ id: "uploadAudio", title: hasAudio ? "替换音频" : "上传音频", label: hasAudio ? "替换音频" : "上传音频", icon: <Music2 className="size-4" />, onClick: () => onUpload(node) }] : []),
         ...(hasImage ? imageTools.map((tool) => ({ id: tool.id, title: tool.title, label: tool.label, icon: tool.icon, active: tool.active, onClick: tool.onClick })) : []),
-    ];
-    const toolbarTools = hasImage ? [...baseToolbarTools, ...nodeToolbarTools].filter((tool) => quickImageToolIdSet.has(tool.id as ImageQuickToolId)) : [...baseToolbarTools, ...nodeToolbarTools];
-    const selectableImageToolbarTools = [...baseToolbarTools, ...nodeToolbarTools].filter((tool) => tool.id !== "retry") as ImageToolbarSettingsTool[];
+          ]
+        : [];
+    const orderedTools = [...nodeToolbarTools, ...baseToolbarTools];
+    const toolbarTools = hasImage ? orderedTools.filter((tool) => quickImageToolIdSet.has(tool.id as ImageQuickToolId)) : orderedTools;
+    const selectableImageToolbarTools = orderedTools.filter((tool) => tool.id !== "retry") as ImageToolbarSettingsTool[];
+
+    useLayoutEffect(() => {
+        const el = toolbarRef.current;
+        if (!node || !el) return;
+        const w = el.offsetWidth || 320;
+        const h = el.offsetHeight || 44;
+        const pad = 12;
+        const topSafe = 64;
+        const bottomSafe = Math.max(topSafe + h, containerSize.height - 80);
+        const nodeCenterX = viewport.x + (node.position.x + node.width / 2) * viewport.k;
+        const nodeTop = viewport.y + node.position.y * viewport.k;
+        const nodeBottom = viewport.y + (node.position.y + node.height) * viewport.k;
+        const maxLeft = Math.max(pad, containerSize.width - w - pad);
+        const left = Math.min(Math.max(nodeCenterX - w / 2, pad), maxLeft);
+        const aboveTop = nodeTop - 12 - h;
+        const belowTop = nodeBottom + 12;
+        const top = aboveTop >= topSafe ? aboveTop : belowTop + h <= bottomSafe ? belowTop : Math.max(topSafe, Math.min(bottomSafe - h, aboveTop));
+        el.style.left = `${left}px`;
+        el.style.top = `${top}px`;
+    }, [node, viewport.x, viewport.y, viewport.k, containerSize.width, containerSize.height, toolbarTools.length, showImageToolLabels]);
+
+    if (!node) return null;
 
     const closeImageToolSettings = () => {
         setImageToolSettingsOpen(false);
@@ -181,21 +205,25 @@ export function CanvasNodeHoverToolbar({
     return (
         <>
             <div
-                className="absolute z-[70] flex h-11 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-2xl border px-1 text-[13px] backdrop-blur-md"
+                ref={toolbarRef}
+                data-canvas-no-zoom
+                className="canvas-viewport-floating hide-scrollbar absolute z-[70] flex h-11 items-center overflow-x-auto rounded-2xl border px-1 text-[13px] backdrop-blur-md [&>*]:shrink-0"
                 style={{
-                    left,
-                    top,
+                    maxWidth: Math.max(240, containerSize.width - 24),
                     background: theme.toolbar.panel,
                     borderColor: theme.toolbar.border,
                     color: theme.node.text,
-                    boxShadow: colorTheme === "dark" ? "0 12px 32px rgba(0,0,0,.38)" : "0 8px 28px rgba(15,23,42,.10)",
+                    boxShadow: "var(--shadow)",
                     "--canvas-hover": theme.toolbar.itemHover,
                 } as CSSProperties}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
             >
-                {toolbarTools.map((tool) => (
-                    <ToolbarAction key={tool.id} {...tool} theme={theme} showLabel={showImageToolLabels} />
+                {toolbarTools.map((tool, index) => (
+                    <Fragment key={tool.id}>
+                        {tool.danger && index > 0 ? <div className="mx-0.5 h-4 w-px shrink-0 opacity-40" style={{ background: theme.toolbar.border }} /> : null}
+                        <ToolbarAction {...tool} theme={theme} showLabel={showImageToolLabels} />
+                    </Fragment>
                 ))}
                 {hasImage ? <ToolbarAction id="more" title="配置快捷工具" label="更多" icon={<Ellipsis className="size-4" />} active={imageToolSettingsOpen} onClick={openImageToolSettings} theme={theme} showLabel={showImageToolLabels} /> : null}
             </div>

@@ -25,7 +25,7 @@ type Props = {
 
 export function AssetPickerModal({ open, allowNodeGroups = false, onInsert, onClose }: Props) {
     return (
-        <Modal title="选择素材" open={open} onCancel={onClose} footer={null} width={860} destroyOnHidden styles={{ body: { padding: "0 24px 24px", minHeight: 480 } }}>
+        <Modal title="选择素材" open={open} onCancel={onClose} footer={null} width={960} centered destroyOnHidden styles={{ body: { maxHeight: "75dvh", overflowY: "auto", paddingTop: 12 } }}>
             <MyAssetsTab allowNodeGroups={allowNodeGroups} onInsert={onInsert} />
         </Modal>
     );
@@ -48,18 +48,18 @@ function PickerCard({ asset, onOpen, onInsert, onRename, onDelete }: { asset: As
         <div
             role="button"
             tabIndex={0}
-            className="studio-card-hover group relative flex h-60 cursor-pointer flex-col overflow-hidden text-left"
+            className="studio-card-hover group relative flex h-52 cursor-pointer flex-col overflow-hidden text-left"
             onClick={onOpen}
             onKeyDown={(event) => {
-                if (event.key !== "Enter" && event.key !== " ") return;
+                if (event.currentTarget !== event.target || (event.key !== "Enter" && event.key !== " ")) return;
                 event.preventDefault();
                 onOpen();
             }}
         >
             {cover ? (
-                <ImageThumbnail src={cover} storageKey={asset.kind === "image" && cover === asset.data.dataUrl ? asset.data.storageKey : undefined} alt={asset.title} className="h-44 w-full shrink-0 object-cover" />
+                <ImageThumbnail src={cover} storageKey={asset.kind === "image" && cover === asset.data.dataUrl ? asset.data.storageKey : undefined} alt={asset.title} className="h-40 w-full shrink-0 object-cover" />
             ) : (
-                <div className="line-clamp-7 h-44 shrink-0 overflow-hidden bg-secondary/70 p-3 text-xs leading-5 text-muted-foreground">{asset.kind === "text" ? asset.data.content : groupSummary || asset.title}</div>
+                <div className="line-clamp-7 h-40 shrink-0 overflow-hidden bg-secondary/70 p-3 text-xs leading-5 text-muted-foreground">{asset.kind === "text" ? asset.data.content : groupSummary || asset.title}</div>
             )}
             <div className="mt-auto p-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -71,7 +71,7 @@ function PickerCard({ asset, onOpen, onInsert, onRename, onDelete }: { asset: As
                 <Eye className="mr-1 size-4" />
                 查看
             </div>
-            <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition group-hover:opacity-100">
+            <div className="absolute right-2 top-2 flex gap-1 transition group-focus-within:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0">
                 <button
                     type="button"
                     className="inline-flex size-7 items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-sm backdrop-blur hover:bg-card"
@@ -171,10 +171,9 @@ function MyAssetsTab({ allowNodeGroups, onInsert }: { allowNodeGroups: boolean; 
 
     return (
         <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="library-toolbar">
                 <Input
                     className="w-56"
-                    size="small"
                     prefix={<Search className="size-3.5 text-muted-foreground" />}
                     placeholder="搜索素材"
                     value={keyword}
@@ -184,7 +183,7 @@ function MyAssetsTab({ allowNodeGroups, onInsert }: { allowNodeGroups: boolean; 
                         setKeyword(e.target.value);
                     }}
                 />
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                     {kindOptions.filter((opt) => allowNodeGroups || opt.value !== "node-group").map((opt) => (
                         <Tag.CheckableTag
                             key={opt.value}
@@ -202,7 +201,7 @@ function MyAssetsTab({ allowNodeGroups, onInsert }: { allowNodeGroups: boolean; 
             </div>
 
             {visible.length ? (
-                <div className="grid grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
                     {visible.map((asset) => (
                         <PickerCard key={asset.id} asset={asset} onOpen={() => setPreviewAsset(asset)} onInsert={() => handleInsert(asset)} onRename={() => setRenamingAsset(asset)} onDelete={() => handleDelete(asset)} />
                     ))}

@@ -1,212 +1,190 @@
-import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, ArrowUpRight, ImagePlus, Plus, Settings2, Sparkles } from "lucide-react";
-import { Button } from "antd";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpLeft, ChevronRight, ImagePlus, Plus, Undo2, Video, X } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 
-import { useCanvasStore } from "@/app/(user)/canvas/stores/use-canvas-store";
-import { CanvasProjectCard } from "@/app/(user)/canvas/components/canvas-project-card";
+import { CanvasDeleteProjectsDialog } from "./canvas/components/canvas-delete-projects-dialog";
+import { CanvasProjectCard } from "./canvas/components/canvas-project-card";
+import { createCanvasNode } from "./canvas/constants";
+import { useCanvasStore } from "./canvas/stores/use-canvas-store";
+import { CanvasNodeType } from "./canvas/types";
+import { studioExamples } from "./studio-examples";
+import { usePromptDraft } from "@/stores/use-studio-draft";
+import { StudioFlight } from "@/components/studio-art";
 import { ImagePreviewModal } from "@/components/image-preview-modal";
 import { ImageThumbnail } from "@/components/image-thumbnail";
-import { navigationTools } from "@/constant/navigation-tools";
 import { readGeneratedImages, type GeneratedImageItem } from "@/lib/generated-images";
-import { useAssetStore } from "@/stores/use-asset-store";
-import { useBuiltinStore } from "@/stores/use-builtin-store";
-import { modelOptionName, useConfigStore } from "@/stores/use-config-store";
-import { useGalleryStore } from "@/stores/use-gallery-store";
-
-const descriptions: Record<string, string> = {
-    canvas: "节点连线、批处理与多模态编排",
-    image: "文生图、局部参考图编辑与对比",
-    video: "首尾帧、多模态参考与任务续查",
-    assets: "本地图片、视频、文本与节点组",
-    generated: "自动聚合工作台与画布生成图片",
-    gallery: "精选成片收藏与全屏暗房预览",
-    prompts: "多数据源检索、变体查看与一键复用",
-};
 
 export default function IndexPage() {
     const navigate = useNavigate();
+    const page = useRef<HTMLElement>(null);
+    const editor = useRef<HTMLTextAreaElement>(null);
     const projects = useCanvasStore((state) => state.projects);
-    const canvasHydrated = useCanvasStore((state) => state.hydrated);
+    const hydrated = useCanvasStore((state) => state.hydrated);
     const createProject = useCanvasStore((state) => state.createProject);
-    const assets = useAssetStore((state) => state.assets);
-    const galleryItems = useGalleryStore((state) => state.items);
-    const reachable = useBuiltinStore((state) => state.reachable);
-    const config = useConfigStore((state) => state.config);
-    const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const { prompt, setPrompt, replacePrompt, undoPrompt } = usePromptDraft("home");
     const [recentImages, setRecentImages] = useState<GeneratedImageItem[]>([]);
+    const [imageCount, setImageCount] = useState(0);
     const [previewIndex, setPreviewIndex] = useState<number | null>(null);
-
-    useEffect(() => {
-        if (!canvasHydrated) return;
-        let cancelled = false;
-        void readGeneratedImages(projects).then((items) => {
-            if (!cancelled) setRecentImages(items);
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [canvasHydrated, projects]);
-
+    const preview = previewIndex === null ? null : recentImages[previewIndex];
     const recentProjects = useMemo(
         () => [...projects].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, 4),
         [projects],
     );
-    const latestShowcase = useMemo(() => recentImages.slice(0, 6), [recentImages]);
-    const previewItem = previewIndex !== null ? latestShowcase[previewIndex] : null;
-    const counts: Record<string, string | undefined> = {
-        canvas: `${projects.length} 个`,
-        assets: `${assets.length} 项`,
-        generated: `${recentImages.length} 张`,
-        gallery: `${galleryItems.length} 张`,
-    };
-    const readyChannels = config.channels.filter((c) => c.models.length && (c.builtinSource || (c.baseUrl.trim() && c.apiKey.trim()))).length;
 
-    const createAndEnter = () => {
-        const id = createProject(`无限画布 ${projects.length + 1}`);
-        navigate(`/canvas/${id}`);
+    useEffect(() => {
+        if (!hydrated) return;
+        let cancelled = false;
+        void readGeneratedImages(projects).then((items) => {
+            if (cancelled) return;
+            setRecentImages(items.slice(0, 6));
+            setImageCount(items.length);
+        });
+        return () => { cancelled = true; };
+    }, [hydrated, projects]);
+
+    const startCanvas = () => {
+        if (!hydrated || !page.current) return;
+        const content = prompt.trim();
+        const title = content.slice(0, 24) || `无限画布 ${projects.length + 1}`;
+        const center = { x: page.current.clientWidth / 2, y: page.current.clientHeight / 2 };
+        const nodes = content ? [createCanvasNode(CanvasNodeType.Text, center, { content, status: "success" })] : [];
+        navigate(`/canvas/${createProject(title, nodes)}`);
     };
+
+    function useExample(value: string) {
+        replacePrompt(value);
+        page.current?.scrollTo({ top: 0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+        editor.current?.focus({ preventScroll: true });
+    }
 
     return (
-        <main className="app-page thin-scrollbar">
-            <div className="app-page-container flex flex-col gap-7">
-                {/* Cockpit Header */}
-                <section className="studio-card flex flex-col justify-between gap-5 p-5 sm:p-6 lg:flex-row lg:items-center">
-                    <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                            <span className="page-eyebrow">CREATIVE WORKSPACE</span>
-                            <button
-                                type="button"
-                                onClick={() => openConfigDialog(false)}
-                                className="inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground transition hover:border-primary/40 hover:text-foreground"
-                            >
-                                <span className={`size-1.5 rounded-full ${reachable ? "bg-emerald-500" : "bg-amber-500"}`} />
-                                {reachable ? "内置后端在线" : "仅外部渠道"} · {readyChannels} 渠道可用
-                            </button>
-                        </div>
-                        <h1 className="mt-2.5 text-2xl font-semibold tracking-tight sm:text-3xl">无限画布工作室</h1>
-                        <p className="mt-1.5 text-sm text-muted-foreground">
-                            本地优先的 AI 节点画布与多媒体创作台 · 默认生图{" "}
-                            <span className="font-mono text-xs text-foreground">{config.imageModel ? modelOptionName(config.imageModel) : "未配置"}</span>
-                        </p>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2.5">
-                        <Button icon={<Settings2 className="size-4" />} onClick={() => openConfigDialog(false)}>
-                            渠道与账号
-                        </Button>
-                        <Button icon={<ImagePlus className="size-4" />} onClick={() => navigate("/image")}>
-                            生图工作台
-                        </Button>
-                        <Button type="primary" icon={<Plus className="size-4" />} onClick={createAndEnter}>
-                            新建画布
-                        </Button>
-                    </div>
-                </section>
-
-                {/* 7-Module Studio Launchpad */}
-                <section>
-                    <div className="mb-3 flex items-center justify-between">
-                        <h2 className="text-sm font-semibold tracking-tight text-foreground">创作模块</h2>
-                        <span className="font-mono text-[11px] text-muted-foreground">⌘K 快速切换</span>
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    {navigationTools.map((item) => {
-                        const Icon = item.icon;
-                        return (
-                            <Link
-                                key={item.slug}
-                                to={`/${item.slug}`}
-                                className="studio-card-hover group flex flex-col justify-between p-4"
-                            >
-                                <div className="flex items-start justify-between gap-2">
-                                    <span className="grid size-9 place-items-center rounded-lg border border-border bg-secondary text-foreground transition-colors group-hover:border-primary/40 group-hover:bg-primary group-hover:text-primary-foreground">
-                                        <Icon className="size-4" />
-                                    </span>
-                                    {counts[item.slug] ? (
-                                        <span className="rounded-md bg-secondary px-2 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
-                                            {counts[item.slug]}
-                                        </span>
-                                    ) : (
-                                        <ArrowUpRight className="size-4 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-primary" />
+        <main ref={page} className="app-page thin-scrollbar">
+            <div className="app-page-container @container flex flex-col gap-7 lg:gap-8">
+                <section className="relative isolate flex min-h-[356px] items-end overflow-hidden rounded-3xl bg-linear-to-b from-[#bae4f1] to-[#fff0d9] px-3 pt-40 pb-4 shadow-[var(--paper-shadow)] dark:from-[#29395f] dark:to-[#525581] @min-[640px]:aspect-[3.45] @min-[640px]:min-h-[278px] @min-[640px]:items-center @min-[640px]:px-[3.8%] @min-[640px]:py-6">
+                    <svg aria-hidden="true" viewBox="0 0 1100 92" preserveAspectRatio="none" className="absolute inset-x-0 bottom-0 -z-10 h-[25%] w-full fill-[#95cfc8] dark:fill-[#454a72]">
+                        <path d="M0 13Q117 63 225 38T435 39T727 66Q870 14 944 44Q1038 48 1100 6V92H0Z" opacity=".5" />
+                        <path d="M0 44Q85 32 213 66T443 59T728 82Q873 65 937 67T1100 30V92H0Z" />
+                    </svg>
+                    <StudioFlight />
+                    <div className="relative w-full @min-[640px]:w-[49%] @min-[640px]:min-w-[298px]">
+                        <h2 className="mb-4 text-center text-[25px] leading-tight font-bold tracking-tight text-[#29293d] dark:text-[#fff8e5] @min-[640px]:mb-5 @min-[640px]:text-left @min-[640px]:text-[clamp(27px,3.1cqw,42px)]">
+                            今天，<span className="relative">
+                                画点
+                                <svg aria-hidden="true" viewBox="0 0 108 15" className="absolute -right-[5%] -bottom-[.17em] w-[110%] fill-[#f67547] dark:fill-[#ffce69]">
+                                    <path d="M2 9C19 2 72 -3 104 4Q110 6 103 8Q57 6 6 14Q-2 14 2 9Z" />
+                                </svg>
+                            </span>什么？
+                        </h2>
+                        <div className="rounded-2xl border border-card/70 bg-card/95 p-2.5 shadow-[0_5px_0_#22204814,0_12px_30px_#2220480f] transition-colors focus-within:border-primary @min-[760px]:p-3.5">
+                            <div className="flex items-start gap-1">
+                                <textarea
+                                    ref={editor}
+                                    aria-label="创作提示词"
+                                    value={prompt}
+                                    onChange={(event) => setPrompt(event.target.value)}
+                                    placeholder="写下一个点子，或从空白画布开始…"
+                                    className="thin-scrollbar h-16 min-w-0 flex-1 resize-none bg-transparent px-1.5 pt-1 text-[14px] leading-6 text-foreground outline-none placeholder:text-muted-foreground @min-[990px]:h-[76px] @min-[990px]:text-[15px]"
+                                    onKeyDown={(event) => {
+                                        if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+                                            event.preventDefault();
+                                            startCanvas();
+                                        }
+                                    }}
+                                />
+                                <div className="flex flex-col gap-1">
+                                    {prompt && (
+                                        <button type="button" className="icon-button size-7 rounded-full" aria-label="清空提示词" onClick={() => { replacePrompt(""); editor.current?.focus(); }}>
+                                            <X className="size-4" />
+                                        </button>
+                                    )}
+                                    {undoPrompt && (
+                                        <button type="button" className="icon-button size-7 rounded-full bg-accent text-accent-foreground" aria-label="恢复原提示词" title="恢复原提示词" onClick={() => { undoPrompt(); editor.current?.focus(); }}>
+                                            <Undo2 className="size-4" />
+                                        </button>
                                     )}
                                 </div>
-                                <div className="mt-4">
-                                    <div className="text-[15px] font-semibold text-foreground group-hover:text-primary">{item.label}</div>
-                                    <div className="mt-1 line-clamp-1 text-xs text-muted-foreground">{descriptions[item.slug]}</div>
-                                </div>
-                            </Link>
-                        );
-                    })}
+                            </div>
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs font-medium @max-[335px]:[&_svg]:hidden @min-[900px]:gap-2 @min-[930px]:text-sm">
+                                <button type="button" onClick={startCanvas} disabled={!hydrated} className="inline-flex h-9 items-center gap-1 rounded-full bg-primary px-2.5 font-semibold text-primary-foreground transition-[filter] hover:brightness-95 disabled:opacity-60 @min-[930px]:h-10 @min-[930px]:gap-1.5 @min-[930px]:px-4" title="新建画布（Ctrl / ⌘ + Enter）">
+                                    <Plus className="size-4" />新建画布
+                                </button>
+                                <Link to="/image" state={{ prompt }} className="inline-flex h-9 items-center gap-1 rounded-full bg-secondary px-2.5 text-foreground transition-colors hover:bg-accent hover:text-accent-foreground @min-[930px]:h-10 @min-[930px]:gap-1.5 @min-[930px]:px-3.5">
+                                    <ImagePlus className="size-4" />生成图片
+                                </Link>
+                                <Link to="/video" state={{ prompt }} className="inline-flex h-9 items-center gap-1 rounded-full bg-secondary px-2.5 text-foreground transition-colors hover:bg-accent hover:text-accent-foreground @min-[930px]:h-10 @min-[930px]:gap-1.5 @min-[930px]:px-3.5">
+                                    <Video className="size-4" />生成视频
+                                </Link>
+                            </div>
+                        </div>
                     </div>
                 </section>
 
-                {/* Recent Canvases */}
-                <section>
-                    <div className="mb-3 flex items-center justify-between">
-                        <h2 className="text-sm font-semibold tracking-tight text-foreground">最近画布</h2>
-                        <Link to="/canvas" className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition hover:text-primary">
-                            全部画布 ({projects.length})
-                            <ArrowRight className="size-3.5" />
-                        </Link>
-                    </div>
-                    {recentProjects.length ? (
-                        <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-                            {recentProjects.map((project) => (
-                                <CanvasProjectCard key={project.id} project={project} />
-                            ))}
+                {recentProjects.length > 0 && (
+                    <section className="content-fade-in space-y-4">
+                        <div className="section-heading">
+                            <h2>最近画布</h2>
+                            <Link to="/canvas" className="section-link">全部画布 · {projects.length}<ChevronRight className="size-4" /></Link>
                         </div>
-                    ) : (
-                        <div className="studio-well flex flex-col items-center justify-center py-10 text-center">
-                            <p className="text-sm text-muted-foreground">还没有本地画布项目</p>
-                            <Button type="primary" className="mt-3" icon={<Plus className="size-4" />} onClick={createAndEnter}>
-                                创建第一个画布
-                            </Button>
+                        <div className="flex snap-x gap-4 overflow-x-auto pb-2 sm:grid sm:grid-cols-2 sm:overflow-visible sm:pb-0 xl:grid-cols-4 [&>article]:max-sm:w-[78%] [&>article]:max-sm:shrink-0 [&>article]:max-sm:snap-start">
+                            {recentProjects.map((project) => <CanvasProjectCard key={project.id} project={project} viewMode="recent" />)}
                         </div>
-                    )}
-                </section>
+                    </section>
+                )}
 
-                {/* Recent Generations */}
-                {latestShowcase.length ? (
-                    <section>
-                        <div className="mb-3 flex items-center justify-between">
-                            <h2 className="flex items-center gap-1.5 text-sm font-semibold tracking-tight text-foreground">
-                                <Sparkles className="size-3.5 text-primary" />
-                                最近生成作品
-                            </h2>
-                            <Link to="/generated" className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition hover:text-primary">
-                                生成图库 ({recentImages.length})
-                                <ArrowRight className="size-3.5" />
-                            </Link>
+                {recentImages.length > 0 && (
+                    <section className="content-fade-in space-y-4">
+                        <div className="section-heading">
+                            <h2>最近生成</h2>
+                            <Link to="/generated" className="section-link">生成图库 · {imageCount}<ChevronRight className="size-4" /></Link>
                         </div>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-                            {latestShowcase.map((item, index) => (
-                                <button
-                                    key={item.id}
-                                    type="button"
-                                    onClick={() => setPreviewIndex(index)}
-                                    className="studio-card-hover group relative aspect-square overflow-hidden text-left"
-                                >
-                                    <ImageThumbnail src={item.url} storageKey={item.storageKey} alt={item.title} className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" loading="lazy" decoding="async" />
-                                    <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent p-2.5 pt-8">
-                                        <span className="block truncate text-[11px] font-medium text-white">{item.title}</span>
-                                        <span className="block truncate text-[10px] text-white/70">{item.sourceLabel}</span>
-                                    </span>
+                        <div className="grid grid-cols-3 gap-3 xl:grid-cols-6">
+                            {recentImages.map((item, index) => (
+                                <button key={item.id} type="button" onClick={() => setPreviewIndex(index)} className="group relative aspect-square overflow-hidden rounded-xl bg-secondary text-left">
+                                    <ImageThumbnail src={item.url} storageKey={item.storageKey} alt={item.title} className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.04]" loading="lazy" decoding="async" />
+                                    <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-linear-to-t from-black/75 to-transparent px-2 pb-2 pt-6 text-[11px] text-white sm:px-3 sm:pb-3 sm:pt-8 sm:text-xs">{item.sourceLabel}</span>
                                 </button>
                             ))}
                         </div>
                     </section>
-                ) : null}
-            </div>
+                )}
 
+                <section className="space-y-4">
+                    <div className="section-heading">
+                        <h2>创作灵感</h2>
+                        <Link to="/prompts" className="section-link">提示词广场<ChevronRight className="size-4" /></Link>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
+                        {studioExamples.map((example) => (
+                            <button
+                                key={example.image}
+                                type="button"
+                                aria-label={`填入提示词：${example.title}`}
+                                title="填入提示词"
+                                className="studio-card-hover group min-w-0 rounded-xl p-1.5 text-left sm:rounded-2xl sm:p-2"
+                                onClick={() => useExample(example.prompt)}
+                            >
+                                <span className="relative block aspect-[1.2] overflow-hidden rounded-lg bg-secondary sm:aspect-[1.9] sm:rounded-xl">
+                                    <img src={example.image} alt="" loading="lazy" decoding="async" className="size-full object-cover transition-transform duration-500 ease-out motion-safe:group-hover:scale-[1.045]" />
+                                    <span className="absolute top-2.5 left-2.5 -rotate-3 rounded-md bg-[#fff6e1] px-2 py-1 text-[11px] font-semibold text-[#382e36] shadow-sm sm:text-xs">{example.style}</span>
+                                </span>
+                                <span className="flex items-center justify-between gap-1 px-1 pt-2 pb-1 text-[13px] font-semibold sm:px-2 sm:pt-2.5 sm:text-[15px]">
+                                    <span className="truncate">{example.title}</span>
+                                    <ArrowUpLeft className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-primary" />
+                                </span>
+                            </button>
+                        ))}
+                    </div>
+                </section>
+            </div>
+            <CanvasDeleteProjectsDialog />
             <ImagePreviewModal
-                open={Boolean(previewItem)}
-                src={previewItem?.url}
-                title={previewItem?.title}
+                open={Boolean(preview)}
+                src={preview?.url}
+                title={preview?.title}
                 onClose={() => setPreviewIndex(null)}
-                onPrev={latestShowcase.length > 1 ? () => setPreviewIndex((v) => ((v ?? 0) - 1 + latestShowcase.length) % latestShowcase.length) : undefined}
-                onNext={latestShowcase.length > 1 ? () => setPreviewIndex((v) => ((v ?? 0) + 1) % latestShowcase.length) : undefined}
-                counter={latestShowcase.length > 1 && previewIndex !== null ? `${previewIndex + 1}/${latestShowcase.length}` : undefined}
+                onPrev={recentImages.length > 1 ? () => setPreviewIndex((index) => ((index ?? 0) - 1 + recentImages.length) % recentImages.length) : undefined}
+                onNext={recentImages.length > 1 ? () => setPreviewIndex((index) => ((index ?? 0) + 1) % recentImages.length) : undefined}
+                counter={recentImages.length > 1 && previewIndex !== null ? `${previewIndex + 1}/${recentImages.length}` : undefined}
             />
         </main>
     );

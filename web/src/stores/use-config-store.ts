@@ -6,7 +6,9 @@ import { persist } from "zustand/middleware";
 import { nanoid } from "nanoid";
 
 export type ApiCallFormat = "openai" | "gemini";
-export type BuiltinSource = "gpt" | "codex" | "adobe";
+export type BuiltinSource = "gpt" | "codex";
+const RETIRED_BUILTIN_CHANNEL_ID = "builtin-adobe";
+export const RETIRED_BUILTIN_SOURCE_MESSAGE = "内置 Adobe 渠道已移除，请重新选择模型";
 
 export type ModelChannel = {
     id: string;
@@ -89,7 +91,6 @@ export const OPENAI_CHANNEL: ModelChannel = {
 export const BUILTIN_CHANNELS: ModelChannel[] = [
     { id: "builtin-gpt", name: "内置 GPT", builtinSource: "gpt", baseUrl: "/api/internal", apiKey: "", apiFormat: "openai", models: [] },
     { id: "builtin-codex", name: "内置 Codex", builtinSource: "codex", baseUrl: "/api/internal", apiKey: "", apiFormat: "openai", models: [] },
-    { id: "builtin-adobe", name: "内置 Adobe", builtinSource: "adobe", baseUrl: "/api/internal", apiKey: "", apiFormat: "openai", models: [] },
 ];
 
 export const defaultConfig: AiConfig = {
@@ -267,7 +268,7 @@ export const useConfigStore = create<ConfigStore>()(
 
 function normalizeModelList(models: string[], channels: ModelChannel[]) {
     const allModelOptions = channels.flatMap((channel) => channel.models.map((model) => encodeChannelModel(channel.id, model)));
-    return Array.from(new Set((models || []).map((model) => model.trim()).filter(Boolean)))
+    return Array.from(new Set((models || []).map((model) => model.trim()).filter((model) => model && !isRetiredBuiltinModel(model))))
         .map((model) => normalizeModelOptionValue(model, channels))
         .filter((model) => !allModelOptions.length || allModelOptions.includes(model) || !isChannelModelValue(model));
 }
@@ -277,17 +278,18 @@ export function normalizeAiConfig(source: Partial<AiConfig> = {}): AiConfig {
     if (!Array.isArray(source.channels)) config.channels = [];
     const channels = normalizeChannels(config as AiConfig);
     const models = modelOptionsFromChannels(channels);
+    const selection = (model: string) => isRetiredBuiltinModel(model) ? "" : normalizeModelOptionValue(model, channels);
     return {
         ...(config as AiConfig),
         channelMode: "local",
         apiFormat: normalizeApiFormat(config.apiFormat),
         channels,
         models,
-        model: normalizeModelOptionValue(config.model || defaultConfig.model, channels),
-        imageModel: normalizeModelOptionValue(config.imageModel || config.model || defaultConfig.imageModel, channels),
-        videoModel: normalizeModelOptionValue(config.videoModel || defaultConfig.videoModel, channels),
-        textModel: normalizeModelOptionValue(config.textModel || config.model || defaultConfig.textModel, channels),
-        audioModel: normalizeModelOptionValue(config.audioModel || defaultConfig.audioModel, channels),
+        model: selection(config.model || defaultConfig.model),
+        imageModel: selection(config.imageModel || config.model || defaultConfig.imageModel),
+        videoModel: selection(config.videoModel || defaultConfig.videoModel),
+        textModel: selection(config.textModel || config.model || defaultConfig.textModel),
+        audioModel: selection(config.audioModel || defaultConfig.audioModel),
         audioVoice: config.audioVoice || defaultConfig.audioVoice,
         audioFormat: config.audioFormat || defaultConfig.audioFormat,
         audioSpeed: config.audioSpeed || defaultConfig.audioSpeed,
@@ -360,6 +362,15 @@ export function decodeChannelModel(value: string) {
     return { channelId: value.slice(0, index), model: value.slice(index + CHANNEL_MODEL_SEPARATOR.length) };
 }
 
+export function isRetiredBuiltinModel(model: string) {
+    return decodeChannelModel(model.trim())?.channelId === RETIRED_BUILTIN_CHANNEL_ID;
+}
+
+function isRetiredBuiltinChannel(channel: { id: string; builtinSource?: string }) {
+    return channel.id === RETIRED_BUILTIN_CHANNEL_ID || channel.builtinSource === "adobe";
+}
+
+
 export function modelOptionName(value: string) {
     return decodeChannelModel(value)?.model || value;
 }
@@ -389,11 +400,12 @@ export function normalizeModelOptionValue(value: string | undefined, channels: M
 export function resolveModelChannel(config: AiConfig, value: string) {
     const decoded = decodeChannelModel(value);
     const model = decoded?.model || value;
-    const matched = decoded ? config.channels.find((channel) => channel.id === decoded.channelId) : config.channels.find((channel) => channel.models.includes(model));
+    const matched = config.channels.find((channel) => !isRetiredBuiltinChannel(channel) && (decoded ? channel.id === decoded.channelId : channel.models.includes(model)));
     return matched && (matched.builtinSource || matched.models.includes(model)) ? matched : undefined;
 }
 
 export function resolveModelRequestConfig(config: AiConfig, value: string) {
+    if (isRetiredBuiltinModel(value)) throw new Error(RETIRED_BUILTIN_SOURCE_MESSAGE);
     const channel = resolveModelChannel(config, value);
     if (!channel) throw new Error("所选模型或渠道已不可用，请重新选择模型");
     return {
@@ -442,7 +454,7 @@ export function upsertChannelCredentials(config: AiConfig, baseUrl: string | nul
 
 function normalizeChannels(config: AiConfig) {
     const persistedChannels = Array.isArray(config.channels) ? config.channels : [];
-    const channels = persistedChannels.map((channel, index) =>
+    const channels = persistedChannels.filter((channel) => !isRetiredBuiltinChannel(channel)).map((channel, index) =>
         createModelChannel({
             ...channel,
             id: channel.id || (index === 0 ? "default" : `channel-${index + 1}`),
@@ -465,7 +477,7 @@ function normalizeChannels(config: AiConfig) {
                     config.videoModel,
                     config.textModel,
                     config.audioModel,
-                ]),
+                ].filter((model) => !isRetiredBuiltinModel(model))),
             }),
         );
     }

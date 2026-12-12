@@ -19,16 +19,16 @@ bun run build
 bun run start
 ```
 
-Run the docs site with Docker Compose:
+Run the docs site with Docker Compose from `docs/`:
 
 ```bash
 docker compose up -d
 ```
 
-Or build locally with Docker Compose:
+To rebuild the image before starting:
 
 ```bash
-docker compose -f docker-compose.local.yml up -d --build
+docker compose up -d --build
 ```
 
 ## Explore

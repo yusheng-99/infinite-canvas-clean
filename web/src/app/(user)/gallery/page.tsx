@@ -1,9 +1,10 @@
 "use client";
+import { PageSketch } from "@/components/studio-art";
 import { ImageThumbnail } from "@/components/image-thumbnail";
 
-import { Image as ImageIcon, Search, Trash2, Upload } from "lucide-react";
+import { FolderOpen, Heart, Search, Trash2, Upload } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
-import { App, Button, Empty, Input, Modal, Select } from "antd";
+import { App, Button, Input, Modal, Select, Spin } from "antd";
 
 import { ImagePreviewModal } from "@/components/image-preview-modal";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -11,7 +12,7 @@ import { useGalleryStore } from "@/stores/use-gallery-store";
 import { readFileAsDataUrl } from "@/lib/image-utils";
 
 export default function GalleryPage() {
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
     const fileRef = useRef<HTMLInputElement>(null);
     const items = useGalleryStore((state) => state.items);
     const hydrated = useGalleryStore((state) => state.hydrated);
@@ -76,25 +77,19 @@ export default function GalleryPage() {
     return (
         <main className="app-page thin-scrollbar">
             <div className="app-page-container flex min-h-full flex-col gap-5">
-                <header className="flex flex-col gap-4 border-b border-border/70 pb-5 sm:flex-row sm:items-end sm:justify-between">
-                    <div>
-                        <p className="page-eyebrow">GALLERY</p>
-                        <div className="mt-2 flex items-baseline gap-3">
-                            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">画廊</h1>
-                            <span className="font-mono text-xs text-muted-foreground tabular-nums">{hydrated ? `${filtered.length} 张` : "加载中..."}</span>
-                        </div>
-                        <p className="mt-1.5 text-sm text-muted-foreground">收藏你满意的作品，支持全屏暗房缩放看图。</p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                <header className="library-toolbar">
+                    <div className="flex w-full items-center gap-3 sm:max-w-sm">
                         <Input
                             allowClear
-                            prefix={<Search className="size-3.5 text-muted-foreground" />}
-                            placeholder="搜索标题"
+                            prefix={<Search className="size-4 text-muted-foreground" />}
+                            placeholder="搜索作品名称、来源或备注"
                             value={keyword}
                             onChange={(event) => setKeyword(event.target.value)}
-                            className="w-full sm:w-56"
                         />
-                        <Button onClick={() => setAssetPickerOpen(true)}>从素材导入</Button>
+                        {hydrated && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{filtered.length} 张</span>}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button icon={<FolderOpen className="size-4" />} onClick={() => setAssetPickerOpen(true)}>从素材导入</Button>
                         <Button type="primary" icon={<Upload className="size-3.5" />} onClick={() => fileRef.current?.click()}>
                             上传图片
                         </Button>
@@ -102,37 +97,42 @@ export default function GalleryPage() {
                     </div>
                 </header>
 
-                {!hydrated ? null : filtered.length === 0 ? (
-                    <div className="flex flex-1 items-center justify-center py-24">
-                        <Empty description={<span className="text-muted-foreground">还没有画廊图片。可从画布、生图工作台或这里上传加入。</span>}>
-                            <Button type="primary" icon={<ImageIcon className="size-3.5" />} onClick={() => fileRef.current?.click()}>
-                                上传第一张
-                            </Button>
-                        </Empty>
-                    </div>
+                {!hydrated ? (
+                    <div className="studio-well"><Spin /></div>
+                ) : filtered.length === 0 ? (
+                    <section className="studio-well">
+                        <PageSketch icon={Heart} />
+                        <h2 className="text-lg font-semibold text-foreground">{items.length ? "没有匹配的作品" : "收藏第一张作品"}</h2>
+                        {items.length ? <Button onClick={() => setKeyword("")}>清空搜索</Button> : (
+                            <>
+                                <p>在生成图库点亮爱心，或从本地上传图片。</p>
+                                <Button type="primary" icon={<Upload className="size-4" />} onClick={() => fileRef.current?.click()}>上传图片</Button>
+                            </>
+                        )}
+                    </section>
                 ) : (
-                    <div className="content-fade-in grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                    <div className="content-fade-in columns-1 gap-4 sm:columns-2 lg:columns-3 2xl:columns-4">
                         {filtered.map((item, index) => (
-                            <div key={item.id} className="studio-card-hover group relative overflow-hidden">
+                            <div key={item.id} className="group relative mb-4 break-inside-avoid overflow-hidden rounded-2xl bg-secondary shadow-[var(--paper-shadow)]">
                                 <button
                                     type="button"
-                                    className="block w-full text-left"
+                                    className="block w-full text-left focus-visible:outline-offset-[-3px]"
                                     onClick={() => {
                                         setPreviewIndex(index);
                                         setPreviewOpen(true);
                                     }}
                                 >
-                                    <ImageThumbnail src={item.url} storageKey={item.storageKey} alt={item.title} className="block aspect-[4/3] w-full object-cover" loading="lazy" decoding="async" />
-                                    <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 to-transparent px-3.5 pb-3 pt-10 opacity-0 transition group-hover:opacity-100">
+                                    <ImageThumbnail src={item.url} storageKey={item.storageKey} alt={item.title} width={item.width} height={item.height} className="block h-auto w-full transition-transform duration-300 group-hover:scale-[1.025]" loading="lazy" decoding="async" />
+                                    <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 to-transparent px-3.5 pb-3 pt-10 transition group-focus-within:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0">
                                         <span className="block truncate text-sm font-medium text-white">{item.title}</span>
                                         {item.source ? <span className="block truncate text-[11px] text-white/70">{item.source}</span> : null}
                                     </span>
                                 </button>
                                 <button
                                     type="button"
-                                    className="absolute right-2 top-2 inline-flex size-7 items-center justify-center rounded-md bg-black/55 text-white opacity-0 backdrop-blur-sm transition hover:bg-red-600 group-hover:opacity-100"
+                                    className="absolute right-2 top-2 inline-flex size-7 items-center justify-center rounded-md bg-black/55 text-white backdrop-blur-sm transition hover:bg-destructive group-focus-within:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0"
                                     onClick={() => {
-                                        Modal.confirm({
+                                        modal.confirm({
                                             title: "移出画廊？",
                                             content: "只从画廊移除，不会影响画布或素材里的原图。",
                                             okText: "移出",
@@ -179,7 +179,13 @@ export default function GalleryPage() {
                     placeholder={imageAssets.length ? "选择图片素材" : "暂无图片素材"}
                     value={selectedAssetIds}
                     onChange={setSelectedAssetIds}
-                    options={imageAssets.map((asset) => ({ value: asset.id, label: asset.title }))}
+                    options={imageAssets.map((asset) => ({ value: asset.id, label: asset.title, imageAsset: asset }))}
+                    optionRender={({ data }) => (
+                        <div className="flex items-center gap-3 py-1">
+                            <ImageThumbnail src={data.imageAsset.data.dataUrl} storageKey={data.imageAsset.data.storageKey} alt="" className="size-10 rounded-lg object-cover" />
+                            <span className="truncate">{data.label}</span>
+                        </div>
+                    )}
                     optionFilterProp="label"
                     showSearch
                 />

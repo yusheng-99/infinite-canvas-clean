@@ -68,7 +68,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
 
     return (
         <div
-            className="rounded-2xl border p-3 shadow-2xl backdrop-blur"
+            className="rounded-2xl border p-3 shadow-[var(--shadow)] backdrop-blur-lg"
             style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
@@ -86,7 +86,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                     placeholder={promptPlaceholder(mode, hasImageContent, hasTextContent, isUpstreamImageEdit)}
                 />
                 <Tooltip title="放大编辑">
-                    <Button type="text" className="absolute right-1.5 top-1.5 !h-8 !w-8 !min-w-8 !rounded-full !p-0" style={{ color: theme.node.text }} icon={<Maximize2 className="size-3.5" />} onClick={() => setExpanded(true)} aria-label="放大编辑提示词" />
+                    <Button type="text" className="absolute right-1.5 top-1.5 !h-8 !w-8 !min-w-8 !rounded-lg !p-0" style={{ color: theme.node.text }} icon={<Maximize2 className="size-3.5" />} onClick={() => setExpanded(true)} aria-label="放大编辑提示词" />
                 </Tooltip>
             </div>
 

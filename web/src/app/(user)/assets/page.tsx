@@ -1,9 +1,10 @@
 "use client";
+import { PageSketch } from "@/components/studio-art";
 import { ImageThumbnail } from "@/components/image-thumbnail";
 
-import { Copy, Download, FileUp, FolderOutput, PencilLine, Plus, Search, Trash2, Upload } from "lucide-react";
+import { Copy, Download, Ellipsis, FileUp, FolderOpen, FolderOutput, PencilLine, Plus, Search, Trash2, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Drawer, Empty, Form, Image, Input, Modal, Pagination, Segmented, Select, Space, Tag, Typography } from "antd";
+import { App, Button, Drawer, Dropdown, Form, Image, Input, Modal, Pagination, Segmented, Select, Space, Tag, Typography } from "antd";
 import { saveAs } from "file-saver";
 
 import { useCopyText } from "@/hooks/use-copy-text";
@@ -201,64 +202,62 @@ export default function AssetsPage() {
 
     return (
         <main className="app-page thin-scrollbar">
-            <div className="app-page-container flex flex-col gap-5">
-                <header className="flex flex-col gap-4 border-b border-border/70 pb-5 lg:flex-row lg:items-end lg:justify-between">
-                    <div>
-                        <p className="page-eyebrow">ASSET LIBRARY</p>
-                        <div className="mt-2 flex items-baseline gap-3">
-                            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">我的素材</h1>
-                            <span className="font-mono text-xs text-muted-foreground tabular-nums">{filteredAssets.length} 项</span>
-                        </div>
-                        <p className="mt-1.5 text-sm text-muted-foreground">本地收纳文本片段、图片、视频和可复用节点组，随时插入画布或工作台。</p>
+            <div className="app-page-container flex min-h-full flex-col gap-5">
+                <header className="library-toolbar">
+                    <div className="w-full sm:max-w-xs">
+                        <Input
+                            allowClear
+                            prefix={<Search className="size-4 text-muted-foreground" />}
+                            value={keyword}
+                            placeholder="搜索标题、内容、标签或来源"
+                            onChange={(event) => { setPage(1); setKeyword(event.target.value); }}
+                        />
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                        <Button icon={<FolderOutput className="size-4" />} onClick={() => void exportAllAssets()}>
-                            导出压缩包
-                        </Button>
-                        <Button icon={<FileUp className="size-4" />} onClick={() => assetInputRef.current?.click()}>
-                            导入压缩包
-                        </Button>
-                        <Button type="primary" icon={<Plus className="size-4" />} onClick={openCreate}>
-                            新增素材
-                        </Button>
+                    <div className="flex flex-wrap gap-2">
+                        <Button icon={<FolderOutput className="size-4" />} onClick={() => void exportAllAssets()}>导出压缩包</Button>
+                        <Button icon={<FileUp className="size-4" />} onClick={() => assetInputRef.current?.click()}>导入压缩包</Button>
+                        <Button type="primary" icon={<Plus className="size-4" />} onClick={openCreate}>新增素材</Button>
                     </div>
                 </header>
 
-                <div className="studio-card flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="thin-scrollbar overflow-x-auto pb-1">
                     <Segmented
                         value={kindFilter}
                         options={kindOptions.map((option) => ({
                             value: option.value,
-                            label: option.value === "all" ? `全部 (${validAssets.length})` : `${option.label} (${validAssets.filter((a) => a.kind === option.value).length})`,
+                            label: `${option.label} ${option.value === "all" ? validAssets.length : validAssets.filter((asset) => asset.kind === option.value).length}`,
                         }))}
                         onChange={(value) => {
                             setPage(1);
                             setKindFilter(value as AssetKind | "all");
                         }}
                     />
-                    <Input
-                        className="w-full sm:w-72"
-                        allowClear
-                        prefix={<Search className="size-3.5 text-muted-foreground" />}
-                        value={keyword}
-                        placeholder="搜索标题、内容、标签或来源"
-                        onChange={(event) => {
-                            setPage(1);
-                            setKeyword(event.target.value);
-                        }}
-                    />
                 </div>
 
-                <div className="content-fade-in grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                <div className="library-grid content-fade-in">
                     {visibleAssets.map((asset) => (
                         <AssetCard key={asset.id} asset={asset} onOpen={() => setPreviewAsset(asset)} onEdit={() => openEdit(asset)} onRename={() => setRenamingAsset(asset)} onCopy={copyAssetText} onDownload={downloadImage} onDelete={() => setDeletingAsset(asset)} />
                     ))}
                 </div>
 
-                {!visibleAssets.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有找到素材" className="py-20" /> : null}
+                {!visibleAssets.length && (
+                    <section className="studio-well">
+                        <PageSketch icon={FolderOpen} />
+                        <h2 className="text-lg font-semibold text-foreground">{validAssets.length ? "没有符合条件的素材" : "素材库还是空的"}</h2>
+                        {validAssets.length ? (
+                            <Button onClick={() => { setKeyword(""); setKindFilter("all"); setPage(1); }}>清除筛选</Button>
+                        ) : (
+                            <>
+                                <p>添加文字或图片，或从画布保存视频和节点组。</p>
+                                <Button type="primary" icon={<Plus className="size-4" />} onClick={openCreate}>新增素材</Button>
+                            </>
+                        )}
+                    </section>
+                )}
 
-                <div className="flex justify-center py-2">
+                <div className={filteredAssets.length ? "flex justify-center py-2" : "hidden"}>
                     <Pagination
+                        responsive
                         current={page}
                         pageSize={pageSize}
                         total={filteredAssets.length}
@@ -394,60 +393,49 @@ function AssetCard({ asset, onOpen, onEdit, onRename, onCopy, onDownload, onDele
     const cover = asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "");
     const summary = assetSummary(asset);
     return (
-        <article className="studio-card-hover flex h-full flex-col overflow-hidden">
-            <button type="button" className="block aspect-[4/3] w-full overflow-hidden border-b border-border bg-secondary/60 text-left" onClick={onOpen}>
-                {cover ? (
-                    <ImageThumbnail src={cover} storageKey={asset.kind === "image" && cover === asset.data.dataUrl ? asset.data.storageKey : undefined} alt={asset.title} className="size-full object-cover" loading="lazy" decoding="async" />
-                ) : (
-                    <div className="flex size-full items-center justify-center p-5 text-left font-mono text-xs leading-5 text-muted-foreground">
-                        <span className="line-clamp-5">{asset.kind === "text" ? asset.data.content : asset.kind === "node-group" ? summary : "暂无封面"}</span>
-                    </div>
-                )}
-            </button>
-            <button type="button" className="block w-full text-left" onClick={onOpen}>
-                <div className="p-4">
-                    <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                            <h2 className="line-clamp-1 text-sm font-semibold text-foreground">{asset.title}</h2>
-                            <Typography.Text type="secondary" className="mt-1 block text-xs">
-                                {asset.source || "未标注来源"}
-                            </Typography.Text>
+        <article className="studio-card-hover group flex h-full min-w-0 flex-col overflow-hidden">
+            <button type="button" className="relative block w-full text-left focus-visible:outline-offset-[-3px]" onClick={onOpen}>
+                <div className="relative aspect-[4/3] w-full overflow-hidden bg-secondary/60">
+                    {cover ? (
+                        <ImageThumbnail src={cover} storageKey={asset.kind === "image" && cover === asset.data.dataUrl ? asset.data.storageKey : undefined} alt="" className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" loading="lazy" decoding="async" />
+                    ) : asset.kind === "video" ? (
+                        <video src={asset.data.url} className="size-full object-cover" muted preload="metadata" />
+                    ) : (
+                        <div className={cn("flex size-full items-center p-5 pt-10 text-[13px] leading-6 text-muted-foreground", asset.kind === "node-group" && "dot-surface justify-center bg-accent/30")}>
+                            <span className="line-clamp-4 whitespace-pre-wrap break-words">{asset.kind === "text" ? asset.data.content : summary}</span>
                         </div>
-                        <Tag className="m-0 shrink-0 text-[11px]">{assetKindLabel(asset)}</Tag>
-                    </div>
-                    {asset.kind !== "text" || asset.note ? (
-                        <Typography.Paragraph type="secondary" ellipsis={{ rows: 3 }} className="!mb-0 !mt-2 !text-xs !leading-5">
-                            {asset.kind === "text" ? asset.note : summary}
-                        </Typography.Paragraph>
-                    ) : null}
-                    <div className="mt-3 flex flex-wrap gap-1.5">
-                        {(asset.tags || []).slice(0, 3).map((tag) => (
-                            <Tag key={tag} className="m-0 text-[11px]">
-                                {tag}
-                            </Tag>
-                        ))}
-                        {!asset.tags?.length ? <Tag className="m-0 text-[11px]">无标签</Tag> : null}
-                    </div>
+                    )}
+                    <span className="absolute left-2.5 top-2.5 rounded-md bg-card/90 px-2 py-1 text-[11px] text-foreground backdrop-blur">{assetKindLabel(asset)}</span>
+                </div>
+                <div className="space-y-1 px-3.5 pt-3">
+                    <h2 className="truncate text-sm font-semibold">{asset.title}</h2>
+                    {asset.source && <p className="truncate text-xs text-muted-foreground">{asset.source}</p>}
+                    {asset.kind === "text" ? asset.note && <p className="line-clamp-2 text-xs text-muted-foreground">{asset.note}</p> : <p className="truncate text-xs text-muted-foreground">{summary}</p>}
+                    {!!asset.tags?.length && (
+                        <div className="flex gap-1.5 overflow-hidden pt-1.5">
+                            {asset.tags.slice(0, 3).map((tag) => <span key={tag} className="truncate rounded-md bg-secondary px-1.5 py-1 text-[11px] text-muted-foreground">#{tag}</span>)}
+                        </div>
+                    )}
                 </div>
             </button>
-            <div className="mt-auto flex items-center justify-between gap-2 border-t border-border/60 px-3.5 py-2.5">
+            <div className="mt-auto flex items-center justify-between gap-2 px-3 py-2">
                 {asset.kind === "text" ? (
-                    <Button type="primary" size="small" icon={<Copy className="size-3.5" />} onClick={() => void onCopy(asset)}>
-                        复制
-                    </Button>
-                ) : asset.kind === "image" || asset.kind === "video" ? (
-                    <Button type="primary" size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(asset)}>
-                        下载
-                    </Button>
+                    <Button type="text" size="small" icon={<Copy className="size-3.5" />} onClick={() => void onCopy(asset)}>复制</Button>
+                ) : asset.kind === "node-group" ? (
+                    <Button type="text" size="small" onClick={onOpen}>查看节点组</Button>
                 ) : (
-                    <Button type="primary" size="small" onClick={onOpen}>
-                        查看
-                    </Button>
+                    <Button type="text" size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(asset)}>下载</Button>
                 )}
-                <div className="flex items-center">
-                    <Button type="text" size="small" onClick={onRename}>重命名</Button>
-                    {asset.kind === "text" || asset.kind === "image" ? <Button type="text" size="small" icon={<PencilLine className="size-3.5" />} onClick={onEdit}>编辑</Button> : null}
-                    <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} aria-label="删除素材" title="删除" onClick={onDelete} />
+                <div className="flex items-center gap-1">
+                    {(asset.kind === "text" || asset.kind === "image") && (
+                        <Button type="text" size="small" icon={<PencilLine className="size-3.5" />} onClick={onEdit}>编辑</Button>
+                    )}
+                    <Dropdown trigger={["click"]} menu={{ items: [
+                        { key: "rename", label: "重命名", icon: <PencilLine className="size-4" />, onClick: onRename },
+                        { key: "delete", label: "删除素材", icon: <Trash2 className="size-4" />, onClick: onDelete, danger: true },
+                    ] }}>
+                        <button type="button" className="icon-button size-8" aria-label={`${asset.title} 的更多操作`}><Ellipsis className="size-4" /></button>
+                    </Dropdown>
                 </div>
             </div>
         </article>

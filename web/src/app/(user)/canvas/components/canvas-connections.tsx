@@ -9,9 +9,8 @@ type ConnectionPathProps = {
     from: CanvasNodeData;
     to: CanvasNodeData;
     active: boolean;
-    lightweight?: boolean;
-    onSelect: () => void;
-    onContextMenu?: (event: ReactMouseEvent<SVGPathElement>) => void;
+    onSelect: (connectionId: string) => void;
+    onContextMenu?: (event: ReactMouseEvent<SVGPathElement>, connectionId: string) => void;
 };
 
 export const ConnectionPath = React.memo(function ConnectionPath({
@@ -19,7 +18,6 @@ export const ConnectionPath = React.memo(function ConnectionPath({
     from,
     to,
     active,
-    lightweight = false,
     onSelect,
     onContextMenu,
 }: ConnectionPathProps) {
@@ -34,39 +32,39 @@ export const ConnectionPath = React.memo(function ConnectionPath({
 
     return (
         <g>
-            {!lightweight ? (
-                <path
-                    data-connection-id={connection.id}
-                    d={pathD}
-                    stroke="transparent"
-                    strokeWidth="16"
-                    fill="none"
-                    style={{ cursor: "pointer", pointerEvents: "stroke" }}
-                    onClick={(event) => {
-                        event.stopPropagation();
-                        onSelect();
-                    }}
-                    onContextMenu={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        onContextMenu?.(event);
-                    }}
-                />
-            ) : null}
             <path
+                className="canvas-connection-hit"
+                data-connection-id={connection.id}
+                d={pathD}
+                stroke="transparent"
+                strokeWidth="16"
+                fill="none"
+                style={{ cursor: "pointer", pointerEvents: "stroke" }}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    onSelect(connection.id);
+                }}
+                onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onContextMenu?.(event, connection.id);
+                }}
+            />
+            <path
+                className="canvas-connection-line"
                 d={pathD}
                 stroke={active ? theme.node.activeStroke : theme.node.muted}
-                strokeWidth={lightweight ? 1.5 : active ? 3 : 2}
-                strokeOpacity={lightweight ? 0.48 : active ? 1 : 0.82}
+                strokeWidth={active ? 3 : 2}
+                strokeOpacity={active ? 1 : 0.82}
                 fill="none"
-                style={{ filter: active && !lightweight ? `drop-shadow(0 0 8px ${theme.node.activeStroke}66)` : undefined, pointerEvents: "none" }}
+                style={{ filter: active ? `drop-shadow(0 0 8px ${theme.node.activeStroke}66)` : undefined, pointerEvents: "none" }}
             />
         </g>
     );
 }, areConnectionPathPropsEqual);
 
 function areConnectionPathPropsEqual(prev: ConnectionPathProps, next: ConnectionPathProps) {
-    return prev.connection === next.connection && prev.from === next.from && prev.to === next.to && prev.active === next.active && prev.lightweight === next.lightweight;
+    return prev.connection === next.connection && prev.from === next.from && prev.to === next.to && prev.active === next.active && prev.onSelect === next.onSelect && prev.onContextMenu === next.onContextMenu;
 }
 
 export function ActiveConnectionPath({ node, handle, mouseWorld, target }: { node?: CanvasNodeData; handle: ConnectionHandle; mouseWorld: Position; target?: CanvasNodeData }) {

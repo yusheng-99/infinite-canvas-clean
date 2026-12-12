@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import secrets
 import time
@@ -14,7 +13,6 @@ from typing import Any
 from urllib.parse import urlencode
 
 from services.config import config
-from services.firefly_sherlock import sherlock_service
 from services.log_service import (
     LOG_TYPE_ACCOUNT,
     log_service,
@@ -29,11 +27,6 @@ class AccountService:
     _NEW_ACCOUNT_INVALID_GRACE_SECONDS = 10 * 60
     _INVALID_CONFIRM_SECONDS = 30
     _ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 24 * 60 * 60
-    _FIREFLY_TOKEN_LIFETIME_SECONDS = 24 * 60 * 60
-    _FIREFLY_TOKEN_REFRESH_SKEW_SECONDS = 15 * 60
-    # An ARP is a browser-bound Firefly job credential. Each generation using
-    # that ARP consumes one use; a new ARP starts a fresh usage window.
-    _FIREFLY_ARP_USAGE_THRESHOLD = 15
     _REFRESH_TOKEN_KEEPALIVE_SECONDS = 3 * 24 * 60 * 60
     _REFRESH_TOKEN_KEEPALIVE_ERROR_BACKOFF_SECONDS = 6 * 60 * 60
     _REFRESH_TOKEN_KEEPALIVE_BATCH_SIZE = 3
@@ -59,9 +52,9 @@ class AccountService:
         self._token_refresh_lock = Lock()
         self._image_slot_condition = Condition(self._lock)
         self._index = 0
+        self._retired_accounts: list[dict] = []
         self._accounts = self._load_accounts()
         self._image_inflight: dict[str, int] = {}
-        self._firefly_arp_queues: dict[str, list[str]] = {}
         self._token_aliases: dict[str, str] = {}
         self._cumulative_total = self._load_cumulative_total()
 
@@ -125,16 +118,24 @@ class AccountService:
         tz = timezone(timedelta(hours=8))
         return datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(tz).isoformat()
 
+    @staticmethod
+    def is_retired_account(item: object) -> bool:
+        if not isinstance(item, dict):
+            return False
+        return any(str(item.get(key) or "").strip().lower() in {"adobe", "adobe_firefly", "firefly"} for key in ("source_type", "type")) or bool(item.get("firefly_cookie") or item.get("x_arp_session_id"))
+
     def _load_accounts(self) -> dict[str, dict]:
-        accounts = self.storage.load_accounts()
-        return {
-            normalized["access_token"]: normalized
-            for item in accounts
-            if (normalized := self._normalize_account(item)) is not None
-        }
+        accounts = {}
+        for item in self.storage.load_accounts():
+            if self.is_retired_account(item):
+                # Preserve old records unchanged, without putting them in any live account pool.
+                self._retired_accounts.append(item)
+            elif (normalized := self._normalize_account(item)) is not None:
+                accounts[normalized["access_token"]] = normalized
+        return accounts
 
     def _save_accounts(self) -> None:
-        self.storage.save_accounts(list(self._accounts.values()))
+        self.storage.save_accounts([*self._accounts.values(), *self._retired_accounts])
 
     @staticmethod
     def _image_cooldown_seconds(account: dict) -> int:
@@ -142,31 +143,6 @@ class AccountService:
             return max(0, int(float(account.get("image_cooldown_until") or 0) - time.time() + 0.999))
         except (TypeError, ValueError, OverflowError):
             return 0
-
-    def image_cooldown_seconds(self, access_token: str) -> int:
-        with self._lock:
-            return self._image_cooldown_seconds(self._accounts.get(self._resolve_access_token_locked(access_token)) or {})
-
-    def wait_image_cooldown(self, access_token: str) -> None:
-        with self._image_slot_condition:
-            while seconds := self._image_cooldown_seconds(self._accounts.get(self._resolve_access_token_locked(access_token)) or {}):
-                self._image_slot_condition.wait(timeout=min(seconds, 30))
-
-    def pause_image_generation(self, access_token: str, retry_after: int | None) -> float:
-        seconds = 60 if retry_after is None else max(0, int(retry_after))
-        with self._image_slot_condition:
-            token = self._resolve_access_token_locked(access_token)
-            account = self._accounts.get(token)
-            until = max(float((account or {}).get("image_cooldown_until") or 0), time.time() + seconds)
-            if account is not None:
-                account["image_cooldown_until"] = until
-                self._save_accounts()
-                self._image_slot_condition.notify_all()
-        log_service.add(LOG_TYPE_ACCOUNT, "Adobe 请求限流，暂停新提交", {
-            "token": anonymize_token(token), "retry_after_seconds": seconds,
-            "resume_at": datetime.fromtimestamp(until).strftime("%Y-%m-%d %H:%M:%S"),
-        })
-        return until
 
     @staticmethod
     def _is_image_account_available(account: dict) -> bool:
@@ -176,11 +152,6 @@ class AccountService:
             return False
         if AccountService._image_cooldown_seconds(account):
             return False
-        if (
-            AccountService._normalize_source_type(account.get("source_type")) == "adobe_firefly"
-            and account.get("image_quota_unknown")
-        ):
-            return True
         return int(account.get("quota") or 0) > 0
 
     @classmethod
@@ -195,11 +166,10 @@ class AccountService:
 
     @classmethod
     def _account_matches_source_type(cls, account: dict, source_type: str | None = None) -> bool:
-        if source_type == "chatgpt":
-            return cls._normalize_source_type(account.get("source_type")) not in {"adobe_firefly", "codex"}
         if not source_type:
-            return cls._normalize_source_type(account.get("source_type")) != "adobe_firefly"
-        return cls._normalize_source_type(account.get("source_type")) == cls._normalize_source_type(source_type)
+            return True
+        account_source = cls._normalize_source_type(account.get("source_type"))
+        return account_source != "codex" if source_type == "chatgpt" else account_source == cls._normalize_source_type(source_type)
 
     @classmethod
     def _account_matches_any_plan_type(cls, account: dict, plan_types: set[str] | tuple[str, ...] | None = None) -> bool:
@@ -275,216 +245,6 @@ class AccountService:
         if not source_type and str(normalized.get("export_type") or "").strip().lower() == "codex":
             source_type = "codex"
         normalized["source_type"] = self._normalize_source_type(source_type)
-        if normalized["source_type"] == "adobe_firefly":
-            def clean_browser_value(value: object, maximum: int) -> str:
-                text = str(value or "").strip()
-                if not text or "\r" in text or "\n" in text:
-                    return ""
-                return text[:maximum]
-
-            arp = str(normalized.get("x_arp_session_id") or "").strip()
-            arp_fingerprint = (
-                hashlib.sha256(arp.encode("utf-8")).hexdigest()[:24] if arp else ""
-            )
-            try:
-                arp_usage_count = max(
-                    0,
-                    int(
-                        normalized.get("firefly_arp_usage_count")
-                        if normalized.get("firefly_arp_usage_count") is not None
-                        else normalized.get("firefly_submit_count") or 0
-                    ),
-                )
-            except (TypeError, ValueError):
-                arp_usage_count = 0
-            stored_arp_fingerprint = str(
-                normalized.get("firefly_arp_usage_fingerprint") or ""
-            ).strip()
-            if arp and stored_arp_fingerprint and stored_arp_fingerprint != arp_fingerprint:
-                arp_usage_count = 0
-            normalized.pop("firefly_submit_count", None)
-            normalized["firefly_arp_usage_count"] = arp_usage_count
-            if arp_fingerprint:
-                normalized["firefly_arp_usage_fingerprint"] = arp_fingerprint
-            else:
-                normalized.pop("firefly_arp_usage_fingerprint", None)
-
-            arp_pool: list[str] = []
-            raw_arp_pool = normalized.get("arp_pool")
-            if isinstance(raw_arp_pool, list):
-                arp_pool.extend(
-                    value
-                    for value in (str(item or "").strip() for item in raw_arp_pool)
-                    if value and value not in arp_pool
-                )
-            if arp and arp not in arp_pool:
-                arp_pool.insert(0, arp)
-            normalized["arp_pool"] = arp_pool
-
-            raw_arp_counts = normalized.get("firefly_arp_usage_counts")
-            arp_counts: dict[str, int] = {}
-            if isinstance(raw_arp_counts, dict):
-                for raw_fingerprint, raw_count in raw_arp_counts.items():
-                    fingerprint = str(raw_fingerprint or "").strip()
-                    if not fingerprint:
-                        continue
-                    try:
-                        arp_counts[fingerprint] = max(0, int(raw_count))
-                    except (TypeError, ValueError):
-                        continue
-            for value in arp_pool:
-                fingerprint = hashlib.sha256(value.encode("utf-8")).hexdigest()[:24]
-                arp_counts.setdefault(fingerprint, 0)
-            if arp_fingerprint:
-                arp_counts[arp_fingerprint] = arp_usage_count
-            normalized["firefly_arp_usage_counts"] = arp_counts
-            raw_arp_token_map = normalized.get("firefly_arp_token_fingerprints")
-            arp_token_map: dict[str, str] = {}
-            if isinstance(raw_arp_token_map, dict):
-                for raw_fingerprint, raw_token_fingerprint in raw_arp_token_map.items():
-                    fingerprint = str(raw_fingerprint or "").strip()
-                    token_fingerprint = str(raw_token_fingerprint or "").strip()
-                    if fingerprint in arp_counts and token_fingerprint:
-                        arp_token_map[fingerprint] = token_fingerprint
-            elif arp_fingerprint and normalized.get("access_token"):
-                # Legacy pools predate token-bound ARP scheduling. Until the
-                # browser verifies another pair, trust only the active ARP.
-                arp_token_map[arp_fingerprint] = hashlib.sha256(
-                    str(normalized["access_token"]).encode("utf-8")
-                ).hexdigest()[:24]
-            normalized["firefly_arp_token_fingerprints"] = arp_token_map
-            try:
-                token_usage_count = max(
-                    0,
-                    int(normalized.get("firefly_token_usage_count") or 0),
-                )
-            except (TypeError, ValueError):
-                token_usage_count = 0
-            if normalized.get("firefly_token_usage_count") is None:
-                current_token_fingerprint = (
-                    hashlib.sha256(str(normalized["access_token"]).encode("utf-8")).hexdigest()[:24]
-                    if normalized.get("access_token") else ""
-                )
-                bound_counts = [
-                    count
-                    for fingerprint, count in arp_counts.items()
-                    if arp_token_map.get(fingerprint) == current_token_fingerprint
-                ]
-                token_usage_count = sum(bound_counts) if bound_counts else arp_usage_count
-            normalized["firefly_token_usage_count"] = token_usage_count
-            if normalized.get("firefly_token_usage_fingerprint"):
-                normalized["firefly_token_usage_fingerprint"] = str(
-                    normalized["firefly_token_usage_fingerprint"]
-                ).strip()[:24]
-            elif normalized.get("access_token"):
-                normalized["firefly_token_usage_fingerprint"] = hashlib.sha256(
-                    str(normalized["access_token"]).encode("utf-8")
-                ).hexdigest()[:24]
-            else:
-                normalized.pop("firefly_token_usage_fingerprint", None)
-            normalized["firefly_arp_pool_isolated"] = bool(
-                normalized.get("firefly_arp_pool_isolated")
-            )
-            credential_invalid = normalized.get("status") == "异常"
-            normalized["firefly_rotation_pending"] = (
-                bool(normalized.get("firefly_rotation_pending")) and credential_invalid
-            )
-            normalized["firefly_arp_refresh_pending"] = bool(normalized.get("firefly_arp_refresh_pending"))
-            normalized["firefly_rotation_requested_at"] = (
-                normalized.get("firefly_rotation_requested_at") or None
-                if normalized["firefly_rotation_pending"] or normalized["firefly_arp_refresh_pending"] else None
-            )
-            normalized["firefly_candidate_pending"] = bool(
-                normalized.get("firefly_candidate_pending")
-            )
-            normalized["firefly_candidate_fingerprint"] = (
-                str(normalized.get("firefly_candidate_fingerprint") or "").strip()[:24] or None
-                if normalized["firefly_candidate_pending"] else None
-            )
-            normalized["firefly_candidate_detected_at"] = (
-                normalized.get("firefly_candidate_detected_at") or None
-                if normalized["firefly_candidate_pending"] else None
-            )
-            normalized["firefly_prompt_fingerprint"] = (
-                str(normalized.get("firefly_prompt_fingerprint") or "").strip().lower()[:64] or None
-            )
-            # Older versions persisted prompt gates; different prompts now share an ARP.
-            normalized["firefly_prompt_sync_pending"] = False
-            normalized["firefly_pending_prompt_fingerprint"] = None
-            normalized["firefly_prompt_sync_requested_at"] = None
-            browser_user_agent = clean_browser_value(normalized.get("firefly_browser_user_agent"), 512)
-            if browser_user_agent:
-                normalized["firefly_browser_user_agent"] = browser_user_agent
-            else:
-                normalized.pop("firefly_browser_user_agent", None)
-
-            brands: list[dict[str, str]] = []
-            raw_brands = normalized.get("firefly_browser_brands")
-            if isinstance(raw_brands, list):
-                for raw_brand in raw_brands[:8]:
-                    if not isinstance(raw_brand, dict):
-                        continue
-                    brand = clean_browser_value(raw_brand.get("brand"), 80)
-                    version = clean_browser_value(raw_brand.get("version"), 32)
-                    if brand and version:
-                        brands.append({"brand": brand, "version": version})
-            if brands:
-                normalized["firefly_browser_brands"] = brands
-            else:
-                normalized.pop("firefly_browser_brands", None)
-
-            if "firefly_browser_mobile" in normalized:
-                normalized["firefly_browser_mobile"] = bool(normalized.get("firefly_browser_mobile"))
-
-            browser_platform = clean_browser_value(normalized.get("firefly_browser_platform"), 80)
-            if browser_platform:
-                normalized["firefly_browser_platform"] = browser_platform
-            else:
-                normalized.pop("firefly_browser_platform", None)
-
-            browser_language = clean_browser_value(normalized.get("firefly_browser_language"), 64)
-            if browser_language:
-                normalized["firefly_browser_language"] = browser_language
-            else:
-                normalized.pop("firefly_browser_language", None)
-
-            browser_languages: list[str] = []
-            raw_languages = normalized.get("firefly_browser_languages")
-            if isinstance(raw_languages, list):
-                for raw_language in raw_languages[:10]:
-                    language = clean_browser_value(raw_language, 64)
-                    if language and language.lower() not in {value.lower() for value in browser_languages}:
-                        browser_languages.append(language)
-            if browser_language and browser_language.lower() not in {value.lower() for value in browser_languages}:
-                browser_languages.insert(0, browser_language)
-            if browser_languages:
-                normalized["firefly_browser_languages"] = browser_languages
-            else:
-                normalized.pop("firefly_browser_languages", None)
-        else:
-            normalized.pop("firefly_arp_usage_count", None)
-            normalized.pop("firefly_arp_usage_fingerprint", None)
-            normalized.pop("firefly_arp_usage_counts", None)
-            normalized.pop("firefly_arp_token_fingerprints", None)
-            normalized.pop("firefly_token_usage_count", None)
-            normalized.pop("firefly_token_usage_fingerprint", None)
-            normalized.pop("firefly_arp_pool_isolated", None)
-            normalized.pop("firefly_rotation_pending", None)
-            normalized.pop("firefly_arp_refresh_pending", None)
-            normalized.pop("firefly_rotation_requested_at", None)
-            normalized.pop("firefly_candidate_pending", None)
-            normalized.pop("firefly_candidate_fingerprint", None)
-            normalized.pop("firefly_candidate_detected_at", None)
-            normalized.pop("firefly_prompt_fingerprint", None)
-            normalized.pop("firefly_prompt_sync_pending", None)
-            normalized.pop("firefly_pending_prompt_fingerprint", None)
-            normalized.pop("firefly_prompt_sync_requested_at", None)
-            normalized.pop("firefly_browser_user_agent", None)
-            normalized.pop("firefly_browser_brands", None)
-            normalized.pop("firefly_browser_mobile", None)
-            normalized.pop("firefly_browser_platform", None)
-            normalized.pop("firefly_browser_language", None)
-            normalized.pop("firefly_browser_languages", None)
         limits_progress = normalized.get("limits_progress")
         normalized["limits_progress"] = limits_progress if isinstance(limits_progress, list) else []
         normalized["default_model_slug"] = normalized.get("default_model_slug") or None
@@ -524,47 +284,6 @@ class AccountService:
         return remaining is not None and remaining <= cls._ACCESS_TOKEN_REFRESH_SKEW_SECONDS
 
     @classmethod
-    def _firefly_token_expires_in(cls, access_token: str) -> int | None:
-        payload = cls._decode_jwt_payload(access_token)
-        try:
-            exp = int(payload.get("exp") or 0)
-        except (TypeError, ValueError):
-            exp = 0
-        if exp > 0:
-            return exp - int(time.time())
-
-        try:
-            created_at = float(payload.get("created_at") or 0)
-            expires_in = float(payload.get("expires_in") or 0)
-        except (TypeError, ValueError):
-            return None
-        if created_at <= 0 or expires_in <= 0:
-            return None
-
-        # Firefly currently encodes both values in milliseconds, unlike a
-        # conventional JWT exp claim. Keep seconds-based variants compatible.
-        if created_at >= 10_000_000_000:
-            created_at /= 1000
-            expires_in /= 1000
-        return int(created_at + expires_in - time.time())
-
-    def _firefly_token_needs_refresh(self, account: dict, access_token: str, *, force: bool = False) -> bool:
-        if force:
-            return True
-        remaining = self._firefly_token_expires_in(access_token)
-        if remaining is not None:
-            return remaining <= self._FIREFLY_TOKEN_REFRESH_SKEW_SECONDS
-
-        refreshed_at = (
-            self._parse_time(account.get("last_token_refresh_at"))
-            or self._parse_time(account.get("created_at"))
-        )
-        if refreshed_at is None:
-            return True
-        refresh_after = self._FIREFLY_TOKEN_LIFETIME_SECONDS - self._FIREFLY_TOKEN_REFRESH_SKEW_SECONDS
-        return (datetime.now(timezone.utc) - refreshed_at).total_seconds() >= refresh_after
-
-    @classmethod
     def _token_issued_at(cls, access_token: str) -> datetime | None:
         try:
             iat = int(cls._decode_jwt_payload(access_token).get("iat") or 0)
@@ -588,43 +307,6 @@ class AccountService:
             seen.add(token)
             token = self._token_aliases.get(token, token)
         return token
-
-    def _move_firefly_arp_queue_locked(self, old_token: str, new_token: str) -> None:
-        old_token = str(old_token or "").strip()
-        new_token = str(new_token or "").strip()
-        if not old_token or not new_token or old_token == new_token:
-            return
-        queues = getattr(self, "_firefly_arp_queues", None)
-        if not isinstance(queues, dict):
-            return
-        queued = queues.pop(old_token, [])
-        if queued:
-            queues[new_token] = [
-                *queued,
-                *queues.pop(new_token, []),
-            ]
-
-    @staticmethod
-    def _retarget_firefly_arp_token_fingerprints(account: dict, old_token: str, new_token: str) -> None:
-        if account.get("source_type") != "adobe_firefly":
-            return
-        raw_map = account.get("firefly_arp_token_fingerprints")
-        if not isinstance(raw_map, dict):
-            return
-        old_fingerprint = (
-            hashlib.sha256(str(old_token or "").encode("utf-8")).hexdigest()[:24]
-            if old_token else ""
-        )
-        new_fingerprint = (
-            hashlib.sha256(str(new_token or "").encode("utf-8")).hexdigest()[:24]
-            if new_token else ""
-        )
-        if not old_fingerprint or not new_fingerprint:
-            return
-        account["firefly_arp_token_fingerprints"] = {
-            fingerprint: new_fingerprint if token_fingerprint == old_fingerprint else token_fingerprint
-            for fingerprint, token_fingerprint in raw_map.items()
-        }
 
     def resolve_access_token(self, access_token: str) -> str:
         if not access_token:
@@ -749,8 +431,6 @@ class AccountService:
             next_item["last_invalid_at"] = None
             next_item["last_refresh_error"] = None
             next_item["last_refresh_error_at"] = None
-            if new_token != old_token:
-                self._retarget_firefly_arp_token_fingerprints(next_item, old_token, new_token)
 
             account = self._normalize_account(next_item)
             if account is None:
@@ -760,7 +440,6 @@ class AccountService:
             if rotated:
                 self._accounts.pop(old_token, None)
                 self._token_aliases[old_token] = new_token
-                self._move_firefly_arp_queue_locked(old_token, new_token)
                 old_inflight = int(self._image_inflight.pop(old_token, 0))
                 if old_inflight:
                     self._image_inflight[new_token] = int(self._image_inflight.get(new_token, 0)) + old_inflight
@@ -783,12 +462,6 @@ class AccountService:
             if not account:
                 return access_token
             active_token = str(account.get("access_token") or resolved_token or access_token)
-            if self._normalize_source_type(account.get("source_type")) == "adobe_firefly":
-                # Firefly credentials are captured as one browser-bound token +
-                # ARP pair. Refreshing with copied browser cookies from this
-                # server can invalidate the user's live Adobe browser session.
-                # Fresh credentials are supplied by /api/accounts/firefly-context.
-                return active_token
             if not self._token_needs_refresh(active_token, force=force):
                 return active_token
             refresh_token = str(account.get("refresh_token") or "").strip()
@@ -1185,7 +858,7 @@ class AccountService:
             return [
                 token
                 for account in self._accounts.values()
-                if (str(account.get("refresh_token") or "").strip() or (self._normalize_source_type(account.get("source_type")) == "adobe_firefly" and str(account.get("firefly_cookie") or account.get("cookie") or "").strip()))
+                if str(account.get("refresh_token") or "").strip()
                 and (token := str(account.get("access_token") or "").strip())
                 and self._token_needs_refresh(token)
             ]
@@ -1252,250 +925,24 @@ class AccountService:
                and token not in excluded
         ]
 
-    def _is_firefly_rotation_pending(self, account: dict) -> bool:
-        if self._normalize_source_type(account.get("source_type")) != "adobe_firefly":
-            return False
-        try:
-            invalid_count = int(account.get("invalid_count") or 0)
-        except (TypeError, ValueError):
-            invalid_count = 0
-        return bool(account.get("firefly_rotation_pending")) and (
-            account.get("status") == "异常" or invalid_count > 0
-        )
-
-    @staticmethod
-    def _firefly_arp_fingerprint(arp: object) -> str:
-        value = str(arp or "").strip()
-        return hashlib.sha256(value.encode("utf-8")).hexdigest()[:24] if value else ""
-
-    @classmethod
-    def _firefly_arp_pool(cls, account: dict) -> list[str]:
-        arp_pool: list[str] = []
-        active_arp = str(account.get("x_arp_session_id") or "").strip()
-        if active_arp:
-            arp_pool.append(active_arp)
-        raw_pool = account.get("arp_pool")
-        if isinstance(raw_pool, list):
-            for value in raw_pool:
-                arp = str(value or "").strip()
-                if arp and arp not in arp_pool:
-                    arp_pool.append(arp)
-        return arp_pool
-
-    @classmethod
-    def _firefly_arp_usage_counts(cls, account: dict) -> dict[str, int]:
-        arp_pool = cls._firefly_arp_pool(account)
-        raw_counts = account.get("firefly_arp_usage_counts")
-        counts: dict[str, int] = {}
-        if isinstance(raw_counts, dict):
-            for raw_fingerprint, raw_count in raw_counts.items():
-                fingerprint = str(raw_fingerprint or "").strip()
-                if not fingerprint:
-                    continue
-                try:
-                    counts[fingerprint] = max(0, int(raw_count))
-                except (TypeError, ValueError):
-                    continue
-        for arp in arp_pool:
-            fingerprint = cls._firefly_arp_fingerprint(arp)
-            counts.setdefault(fingerprint, 0)
-        active_arp = str(account.get("x_arp_session_id") or "").strip()
-        if active_arp:
-            active_fingerprint = cls._firefly_arp_fingerprint(active_arp)
-            counts[active_fingerprint] = cls._firefly_arp_usage_count(account)
-        return counts
-
-    @classmethod
-    def _firefly_arp_token_fingerprints(cls, account: dict) -> dict[str, str]:
-        pool_fingerprints = {
-            cls._firefly_arp_fingerprint(arp)
-            for arp in cls._firefly_arp_pool(account)
-        }
-        raw_map = account.get("firefly_arp_token_fingerprints")
-        if not isinstance(raw_map, dict):
-            return {}
-        return {
-            str(fingerprint or "").strip(): str(token_fingerprint or "").strip()
-            for fingerprint, token_fingerprint in raw_map.items()
-            if str(fingerprint or "").strip() in pool_fingerprints
-            and str(token_fingerprint or "").strip()
-        }
-
-    @classmethod
-    def _firefly_arp_usage_count(cls, account: dict) -> int:
-        arp = str(account.get("x_arp_session_id") or "").strip()
-        if not arp:
-            return 0
-        stored_fingerprint = str(account.get("firefly_arp_usage_fingerprint") or "").strip()
-        if stored_fingerprint and stored_fingerprint != cls._firefly_arp_fingerprint(arp):
-            return 0
-        raw = (
-            account.get("firefly_arp_usage_count")
-            if account.get("firefly_arp_usage_count") is not None
-            else account.get("firefly_submit_count") or 0
-        )
-        try:
-            return max(0, int(raw))
-        except (TypeError, ValueError):
-            return 0
-
-    @classmethod
-    def _firefly_token_usage_count(cls, account: dict) -> int:
-        raw = account.get("firefly_token_usage_count")
-        if raw is not None:
-            try:
-                return max(0, int(raw))
-            except (TypeError, ValueError):
-                return 0
-
-        arp_counts = cls._firefly_arp_usage_counts(account)
-        arp_token_map = cls._firefly_arp_token_fingerprints(account)
-        token_fingerprint = (
-            hashlib.sha256(str(account.get("access_token") or "").encode("utf-8")).hexdigest()[:24]
-            if account.get("access_token") else ""
-        )
-        bound_counts = [
-            count
-            for fingerprint, count in arp_counts.items()
-            if arp_token_map.get(fingerprint) == token_fingerprint
-        ]
-        return sum(bound_counts) if bound_counts else cls._firefly_arp_usage_count(account)
-
-    @classmethod
-    def _firefly_next_arp_usage_count(cls, account: dict) -> int:
-        if not cls._firefly_arp_pool(account):
-            return cls._firefly_arp_usage_count(account)
-        counts = cls._firefly_arp_usage_counts(account)
-        token_fingerprint = (
-            hashlib.sha256(str(account.get("access_token") or "").encode("utf-8")).hexdigest()[:24]
-            if account.get("access_token") else ""
-        )
-        bound_fingerprints = cls._firefly_arp_token_fingerprints(account)
-        available = [
-            count
-            for arp in cls._firefly_arp_pool(account)
-            if (fingerprint := cls._firefly_arp_fingerprint(arp))
-            and (count := counts.get(fingerprint, 0)) < cls._FIREFLY_ARP_USAGE_THRESHOLD
-            and (
-                not bound_fingerprints
-                or bound_fingerprints.get(fingerprint) == token_fingerprint
-            )
-        ]
-        return min(available, default=cls._FIREFLY_ARP_USAGE_THRESHOLD)
-
-    @classmethod
-    def _select_firefly_arp(cls, account: dict) -> str:
-        counts = cls._firefly_arp_usage_counts(account)
-        token_fingerprint = (
-            hashlib.sha256(str(account.get("access_token") or "").encode("utf-8")).hexdigest()[:24]
-            if account.get("access_token") else ""
-        )
-        bound_fingerprints = cls._firefly_arp_token_fingerprints(account)
-        candidates = [
-            (count, index, arp)
-            for index, arp in enumerate(cls._firefly_arp_pool(account))
-            if (fingerprint := cls._firefly_arp_fingerprint(arp))
-            and (count := counts.get(fingerprint, 0)) < cls._FIREFLY_ARP_USAGE_THRESHOLD
-            and (
-                not bound_fingerprints
-                or bound_fingerprints.get(fingerprint) == token_fingerprint
-            )
-        ]
-        if not candidates:
-            return ""
-        return min(candidates)[2]
-
-    @classmethod
-    def _consume_firefly_arp(cls, account: dict) -> dict:
-        arp = cls._select_firefly_arp(account)
-        token_usage_count = cls._firefly_token_usage_count(account) + 1
-        token_usage_fingerprint = (
-            str(account.get("firefly_token_usage_fingerprint") or "").strip()[:24]
-            or (
-                hashlib.sha256(str(account.get("access_token") or "").encode("utf-8")).hexdigest()[:24]
-                if account.get("access_token") else ""
-            )
-        )
-        if not arp:
-            next_account = dict(account)
-            next_account["firefly_arp_usage_count"] = cls._firefly_arp_usage_count(account) + 1
-            next_account["firefly_token_usage_count"] = token_usage_count
-            if token_usage_fingerprint:
-                next_account["firefly_token_usage_fingerprint"] = token_usage_fingerprint
-            next_account.pop("firefly_submit_count", None)
-            return next_account
-
-        next_account = dict(account)
-        arp_pool = cls._firefly_arp_pool(account)
-        counts = cls._firefly_arp_usage_counts(account)
-        fingerprint = cls._firefly_arp_fingerprint(arp)
-        usage_count = counts.get(fingerprint, 0) + 1
-        counts[fingerprint] = usage_count
-
-        next_account["x_arp_session_id"] = arp
-        next_account["arp_pool"] = arp_pool
-        next_account["firefly_arp_usage_count"] = usage_count
-        next_account["firefly_arp_usage_fingerprint"] = fingerprint
-        next_account["firefly_arp_usage_counts"] = counts
-        next_account["firefly_token_usage_count"] = token_usage_count
-        if token_usage_fingerprint:
-            next_account["firefly_token_usage_fingerprint"] = token_usage_fingerprint
-        next_account.pop("firefly_submit_count", None)
-        return next_account
-
-    def _is_firefly_rotation_needed(self, account: dict) -> bool:
-        return self._is_firefly_rotation_pending(account)
-
-    def _has_pending_firefly_rotation_locked(
-            self,
-            plan_type: str | None = None,
-            source_type: str | None = None,
-            plan_types: set[str] | tuple[str, ...] | None = None,
-    ) -> bool:
-        return any(
-            self._is_firefly_rotation_needed(item)
-            and item.get("status") not in {"禁用", "限流"}
-            and self._account_matches_plan_type(item, plan_type)
-            and self._account_matches_any_plan_type(item, plan_types)
-            and self._account_matches_source_type(item, source_type)
-            for item in self._accounts.values()
-        )
-
-    @staticmethod
-    def _normalize_firefly_prompt_fingerprint(value: object) -> str:
-        return str(value or "").strip().lower()[:64]
-
     def _list_available_candidate_tokens(
             self,
             excluded_tokens: set[str] | None = None,
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
-            firefly_prompt_fingerprint: str = "",
     ) -> list[str]:
         max_concurrency = config.image_account_concurrency
-        prompt_fingerprint = self._normalize_firefly_prompt_fingerprint(firefly_prompt_fingerprint)
-        available: list[tuple[int, int, int, str]] = []
+        available: list[tuple[int, int, str]] = []
         for position, token in enumerate(
             self._list_ready_candidate_tokens(excluded_tokens, plan_type, source_type, plan_types)
         ):
             resolved = self._resolve_access_token_locked(token)
-            account = self._accounts.get(resolved) or self._accounts.get(token) or {}
-            prompt_affinity = 0
-            if self._normalize_source_type(account.get("source_type")) == "adobe_firefly":
-                if self._is_firefly_rotation_needed(account):
-                    continue
-                stored_prompt = self._normalize_firefly_prompt_fingerprint(
-                    account.get("firefly_prompt_fingerprint")
-                )
-                if prompt_fingerprint and stored_prompt != prompt_fingerprint:
-                    # Prompt affinity only orders accounts with the same load.
-                    prompt_affinity = 1 if not stored_prompt else 2
             inflight = int(self._image_inflight.get(resolved, self._image_inflight.get(token, 0)))
             if inflight < max_concurrency:
-                available.append((inflight, prompt_affinity, position, token))
+                available.append((inflight, position, token))
         available.sort()
-        return [token for inflight, _, _, token in available if inflight == available[0][0]]
+        return [token for inflight, _, token in available if inflight == available[0][0]]
 
     def _acquire_next_candidate_token(
             self,
@@ -1503,10 +950,8 @@ class AccountService:
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
-            firefly_prompt_fingerprint: str = "",
     ) -> str:
         with self._image_slot_condition:
-            start_wait = time.monotonic()
             while True:
                 if not self._list_ready_candidate_tokens(excluded_tokens, plan_type, source_type, plan_types):
                     cooldowns = [
@@ -1520,15 +965,7 @@ class AccountService:
                     ]
                     active_cooldowns = [seconds for seconds in cooldowns if seconds]
                     if active_cooldowns:
-                        if self._normalize_source_type(source_type) == "adobe_firefly":
-                            self._image_slot_condition.wait(timeout=min(min(active_cooldowns), 30))
-                            continue
                         raise RuntimeError(f"账号暂时被限流，请在 {min(active_cooldowns)} 秒后再试")
-                    if self._has_pending_firefly_rotation_locked(plan_type, source_type, plan_types):
-                        if time.monotonic() - start_wait > 90.0:
-                            raise RuntimeError("等待 Firefly 凭据自动刷新超时（请确保浏览器 Firefly 页面已打开并登录）")
-                        self._image_slot_condition.wait(timeout=1.0)
-                        continue
                     raise RuntimeError(
                         f"no available {plan_type or source_type or ''} image quota".replace("  ", " ").strip()
                         if plan_type or source_type else "no available image quota"
@@ -1538,16 +975,12 @@ class AccountService:
                     plan_type,
                     source_type,
                     plan_types,
-                    firefly_prompt_fingerprint,
                 )
                 if tokens:
                     access_token = tokens[self._index % len(tokens)]
                     self._index += 1
                     self._image_inflight[access_token] = int(self._image_inflight.get(access_token, 0)) + 1
                     return access_token
-                if self._has_pending_firefly_rotation_locked(plan_type, source_type, plan_types):
-                    if time.monotonic() - start_wait > 90.0:
-                        raise RuntimeError("等待 Firefly 凭据自动刷新超时（请确保浏览器 Firefly 页面已打开并登录）")
                 self._image_slot_condition.wait(timeout=1.0)
 
     def release_image_slot(self, access_token: str) -> None:
@@ -1558,156 +991,15 @@ class AccountService:
             current_inflight = int(self._image_inflight.get(access_token, 0))
             if current_inflight <= 1:
                 self._image_inflight.pop(access_token, None)
-                getattr(self, "_firefly_arp_queues", {}).pop(access_token, None)
             else:
                 self._image_inflight[access_token] = current_inflight - 1
             self._image_slot_condition.notify_all()
-
-    def get_firefly_rotation_status(self, user_id: str = "") -> dict[str, Any]:
-        """Return a credential-free view of passive Firefly credential sync."""
-        target_user_id = str(user_id or "").strip()
-        with self._lock:
-            matches = [
-                item
-                for item in self._accounts.values()
-                if self._normalize_source_type(item.get("source_type")) == "adobe_firefly"
-                and (not target_user_id or str(item.get("user_id") or "").strip() == target_user_id)
-            ]
-            if not matches:
-                return {
-                    "matched": 0,
-                    "arp_usage_count": 0,
-                    "token_usage_count": 0,
-                    "submit_count": 0,
-                    "threshold": 0,
-                    "max_concurrency": config.image_account_concurrency,
-                    "proactive_refresh_enabled": False,
-                    "refresh_mode": "server_sherlock",
-                    "sherlock": sherlock_service.status(),
-                    "pending": False,
-                    "rotation_needed": False,
-                    "ready_to_refresh": False,
-                    "credentials_expired": False,
-                    "prompt_sync_pending": False,
-                    "candidate_pending": False,
-                    "pending_reason": None,
-                    "inflight": 0,
-                    "arp_pool_size": 0,
-                    "ready": False,
-                    "sync_ready": False,
-                    "requested_at": None,
-                    "browser_verified_at": None,
-                    "browser_generation_status": 0,
-                    "verified_token_fingerprint": "",
-                    "verified_arp_fingerprint": "",
-                }
-
-            token_usage_counts: list[int] = []
-            requested_at: list[str] = []
-            verified_items: list[dict[str, Any]] = []
-            pending = False
-            candidate_pending = False
-            inflight = 0
-            for item in matches:
-                token_usage_counts.append(self._firefly_token_usage_count(item))
-                pending = pending or self._is_firefly_rotation_pending(item)
-                candidate_pending = candidate_pending or bool(item.get("firefly_candidate_pending"))
-                token = str(item.get("access_token") or "")
-                inflight += int(self._image_inflight.get(token, 0))
-                if item.get("firefly_rotation_requested_at"):
-                    requested_at.append(str(item["firefly_rotation_requested_at"]))
-                if item.get("firefly_candidate_detected_at"):
-                    requested_at.append(str(item["firefly_candidate_detected_at"]))
-                if item.get("firefly_browser_verified_at"):
-                    verified_items.append(item)
-
-            verified_item = max(
-                verified_items,
-                key=lambda item: str(item.get("firefly_browser_verified_at") or ""),
-                default={},
-            )
-            verified_token = str(verified_item.get("access_token") or "")
-            verified_arp = str(verified_item.get("x_arp_session_id") or "")
-
-            token_usage_count = min(token_usage_counts, default=self._FIREFLY_ARP_USAGE_THRESHOLD)
-            rotation_needed = pending
-
-            return {
-                "matched": len(matches),
-                "arp_usage_count": 0,
-                "token_usage_count": token_usage_count,
-                "submit_count": 0,
-                "threshold": 0,
-                "max_concurrency": config.image_account_concurrency,
-                "proactive_refresh_enabled": False,
-                "refresh_mode": "server_sherlock",
-                "sherlock": sherlock_service.status(),
-                "pending": rotation_needed,
-                "credentials_expired": pending,
-                "prompt_sync_pending": False,
-                "candidate_pending": candidate_pending,
-                "pending_reason": (
-                    "credentials_expired" if pending
-                    else "new_token_detected" if candidate_pending
-                    else None
-                ),
-                "rotation_needed": False,
-                "ready_to_refresh": False,
-                "inflight": inflight,
-                "arp_pool_size": sum(len(self._firefly_arp_pool(item)) for item in matches),
-                "ready": False,
-                "sync_ready": False,
-                "requested_at": min(requested_at) if requested_at else None,
-                "browser_verified_at": verified_item.get("firefly_browser_verified_at") or None,
-                "browser_generation_status": int(verified_item.get("firefly_browser_generation_status") or 0),
-                "verified_token_fingerprint": (
-                    hashlib.sha256(verified_token.encode("utf-8")).hexdigest()[:12]
-                    if verified_token else ""
-                ),
-                "verified_arp_fingerprint": (
-                    hashlib.sha256(verified_arp.encode("utf-8")).hexdigest()[:12]
-                    if verified_arp else ""
-                ),
-            }
-
-    def acquire_firefly_arp(self, token: str) -> str:
-        return sherlock_service.get()["token"]
-
-    def add_firefly_arps(self, token: str, arps: list[str]) -> int:
-        """Merge supplied ARP values into an account's reusable ARP pool."""
-        values = [str(arp or "").strip() for arp in arps if str(arp or "").strip()]
-        if not values:
-            return 0
-        with self._lock:
-            resolved = self._resolve_access_token_locked(token)
-            account = self._accounts.get(resolved) or self._accounts.get(token)
-            if not account:
-                return 0
-            arp_pool = self._firefly_arp_pool(account)
-            added = [value for value in values if value not in arp_pool]
-            changed = bool(added)
-            if changed:
-                next_item = self._normalize_account({
-                    **account,
-                    "arp_pool": [*arp_pool, *added],
-                })
-                if next_item is None:
-                    return 0
-                self._accounts[resolved] = next_item
-                self._save_accounts()
-            else:
-                return 0
-        if changed:
-            with self._image_slot_condition:
-                self._image_slot_condition.notify_all()
-        return len(added)
 
     def get_available_access_token(
             self,
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
-            firefly_prompt_fingerprint: str = "",
             excluded_tokens: set[str] | None = None,
     ) -> str:
         """从候选池中获取一个可用的图片生图 token。
@@ -1715,7 +1007,6 @@ class AccountService:
         基于本地缓存做初筛，然后通过 fetch_remote_info 做远程验证（token 有效性、配额等）。
         限制最大尝试次数防止 token rotation 导致无限循环。
         """
-        prompt_fingerprint = self._normalize_firefly_prompt_fingerprint(firefly_prompt_fingerprint)
         max_attempts = 20  # 防止无限循环
         attempted_tokens: set[str] = set(excluded_tokens or ())
         for _attempt in range(max_attempts):
@@ -1724,7 +1015,6 @@ class AccountService:
                 plan_type=plan_type,
                 source_type=source_type,
                 plan_types=plan_types,
-                firefly_prompt_fingerprint=prompt_fingerprint,
             )
             attempted_tokens.add(access_token)
             try:
@@ -1737,9 +1027,6 @@ class AccountService:
             resolved = str((account or {}).get("access_token") or "")
             if resolved and resolved != access_token:
                 attempted_tokens.add(resolved)
-            if self._normalize_source_type(source_type) == "adobe_firefly":
-                self.wait_image_cooldown(resolved or access_token)
-                account = self.get_account(resolved or access_token)
             if (
                     self._is_image_account_available(account or {})
                     and self._account_matches_plan_type(account or {}, plan_type)
@@ -1798,51 +1085,6 @@ class AccountService:
             self.update_account(access_token, {"status": "异常", "quota": 0}, quiet=quiet)
         return removed
 
-    def mark_firefly_arp_expired(self, access_token: str, arp_session_id: str) -> dict | None:
-        sherlock_service.reject(arp_session_id)
-        return self.get_account(access_token)
-
-    def mark_firefly_credentials_expired(
-        self,
-        access_token: str,
-        event: str,
-        error: str = "",
-    ) -> dict | None:
-        """Disable a stale Firefly credential pair until the browser syncs it."""
-        if not access_token:
-            return None
-        now = datetime.now(timezone.utc).isoformat()
-        error_text = str(error or "Firefly credentials expired").strip()
-        with self._lock:
-            if self._resolve_access_token_locked(access_token) != access_token:
-                return None
-            current = self._accounts.get(access_token)
-            if current is None or self._normalize_source_type(current.get("source_type")) != "adobe_firefly":
-                return None
-            account = self._normalize_account({
-                **current,
-                "status": "异常",
-                "invalid_count": int(current.get("invalid_count") or 0) + 1,
-                "last_invalid_at": now,
-                "last_refresh_error": error_text,
-                "last_refresh_error_at": now,
-                "firefly_rotation_pending": True,
-                "firefly_rotation_requested_at": current.get("firefly_rotation_requested_at") or now,
-                "arp_pool": [],
-                "firefly_arp_token_fingerprints": {},
-                "firefly_arp_pool_isolated": True,
-            })
-            if account is None:
-                return None
-            self._accounts[access_token] = account
-            self._save_accounts()
-        log_service.add(
-            LOG_TYPE_ACCOUNT,
-            "Firefly 凭据已过期，等待浏览器同步",
-            {"source": event, "token": anonymize_token(access_token), "error": error_text},
-        )
-        return dict(account)
-
     def get_account(self, access_token: str) -> dict | None:
         if not access_token:
             return None
@@ -1851,8 +1093,8 @@ class AccountService:
             account = self._accounts.get(access_token)
             return dict(account) if account else None
 
-    def list_accounts(self) -> list[dict]:
-        """返回所有账号的副本，并为每个账号附加当前图片在途数 image_inflight。
+    def list_accounts(self, *, include_retired: bool = False) -> list[dict]:
+        """返回账号副本和当前图片在途数；仅历史脱敏需要停用记录。
 
         image_inflight 为内存态并发计数(账号正在生成、尚未结束的图片数)。号池空闲时
         若某账号该值持续 > 0，说明其并发槽位泄漏、已被静默排除出调度，可借此在 UI 上诊断。
@@ -1865,6 +1107,8 @@ class AccountService:
                 account["image_inflight"] = int(self._image_inflight.get(token, 0))
                 account["image_cooldown_seconds"] = self._image_cooldown_seconds(account)
                 result.append(account)
+            if include_retired:
+                result.extend(dict(item) for item in self._retired_accounts)
             return result
 
     def list_limited_tokens(self) -> list[str]:
@@ -1891,7 +1135,7 @@ class AccountService:
 
     @staticmethod
     def _prepare_account_payload(item: dict) -> dict | None:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or AccountService.is_retired_account(item):
             return None
         access_token = AccountService._account_payload_token(item)
         if not access_token:
@@ -1944,7 +1188,11 @@ class AccountService:
         with self._lock:
             added = 0
             skipped = 0
+            retired_tokens = {self._account_payload_token(item) for item in self._retired_accounts}
             for access_token, payload in deduped.items():
+                if access_token in retired_tokens or self.is_retired_account(payload):
+                    skipped += 1
+                    continue
                 current = self._accounts.get(access_token)
                 if current is None:
                     added += 1
@@ -1981,7 +1229,6 @@ class AccountService:
             removed = sum(self._accounts.pop(token, None) is not None for token in target_set)
             for token in target_set:
                 self._image_inflight.pop(token, None)
-                self._firefly_arp_queues.pop(token, None)
             self._token_aliases = {
                 old: new
                 for old, new in self._token_aliases.items()
@@ -2011,19 +1258,10 @@ class AccountService:
                 return None
             if account.get("status") == "限流" and config.auto_remove_rate_limited_accounts:
                 self._accounts.pop(access_token, None)
-                self._firefly_arp_queues.pop(access_token, None)
                 self._save_accounts()
                 log_service.add(LOG_TYPE_ACCOUNT, "自动移除限流账号", {"token": anonymize_token(access_token)})
                 return None
             rotated = new_token != access_token
-            rotation_state_changed = (
-                bool(current.get("firefly_rotation_pending"))
-                != bool(account.get("firefly_rotation_pending"))
-                or bool(current.get("firefly_arp_refresh_pending"))
-                != bool(account.get("firefly_arp_refresh_pending"))
-                or bool(current.get("firefly_candidate_pending"))
-                != bool(account.get("firefly_candidate_pending"))
-            )
             if rotated:
                 new_accounts = {}
                 for k, v in self._accounts.items():
@@ -2033,15 +1271,13 @@ class AccountService:
                         new_accounts[k] = v
                 self._accounts = new_accounts
                 self._token_aliases[access_token] = new_token
-                self._move_firefly_arp_queue_locked(access_token, new_token)
-                self._retarget_firefly_arp_token_fingerprints(account, access_token, new_token)
                 old_inflight = int(self._image_inflight.pop(access_token, 0))
                 if old_inflight:
                     self._image_inflight[new_token] = int(self._image_inflight.get(new_token, 0)) + old_inflight
             else:
                 self._accounts[access_token] = account
             self._save_accounts()
-            if rotated or rotation_state_changed:
+            if rotated:
                 self._image_slot_condition.notify_all()
             if not quiet:
                 log_service.add(LOG_TYPE_ACCOUNT, "更新账号",
@@ -2132,13 +1368,12 @@ class AccountService:
                     if not self._image_cooldown_seconds(next_item):
                         next_item.pop("image_cooldown_until", None)
                     next_item["success"] = int(next_item.get("success") or 0) + 1
-                    if not (self._normalize_source_type(next_item.get("source_type")) == "adobe_firefly" and next_item.get("image_quota_unknown")):
-                        next_item["quota"] = max(0, int(next_item.get("quota") or 0) - 1)
-                        if next_item["quota"] == 0:
-                            next_item["status"] = "限流"
-                            next_item["restore_at"] = next_item.get("restore_at") or None
-                        elif next_item.get("status") == "限流":
-                            next_item["status"] = "正常"
+                    next_item["quota"] = max(0, int(next_item.get("quota") or 0) - 1)
+                    if next_item["quota"] == 0:
+                        next_item["status"] = "限流"
+                        next_item["restore_at"] = next_item.get("restore_at") or None
+                    elif next_item.get("status") == "限流":
+                        next_item["status"] = "正常"
                 else:
                     next_item["fail"] = int(next_item.get("fail") or 0) + 1
                     if upstream_status == 429:
@@ -2168,17 +1403,8 @@ class AccountService:
         if not access_token:
             raise ValueError("access_token is required")
 
-        current = self.get_account(access_token) or {}
-        if self._normalize_source_type(current.get("source_type")) == "adobe_firefly":
-            from services.firefly_backend_api import FIREFLY_CLIENT_ID, firefly_account_info
-
-            active_token = self.refresh_access_token(
-                access_token,
-                force=str(current.get("client_id") or "") != FIREFLY_CLIENT_ID,
-                event=f"{event}:preflight",
-            ) or access_token
-            current = self.get_account(active_token) or current
-            return self.update_account(active_token, firefly_account_info(active_token, current), quiet=True)
+        if self.get_account(access_token) is None:
+            return None
 
         active_token = self.refresh_access_token(access_token, event=f"{event}:preflight") or access_token
         try:

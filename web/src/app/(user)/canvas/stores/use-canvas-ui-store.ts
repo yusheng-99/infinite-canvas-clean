@@ -5,6 +5,10 @@ type CanvasUiStore = {
     editingProjectTitle: string;
     selectedProjectIds: string[];
     deleteProjectIds: string[];
+    mobileNavOpen: boolean;
+    setMobileNavOpen: (open: boolean) => void;
+    desktopSidebarHidden: boolean;
+    toggleDesktopSidebar: () => void;
     startEditingProject: (id: string, title: string) => void;
     setEditingProjectTitle: (title: string) => void;
     stopEditingProject: () => void;
@@ -18,6 +22,10 @@ export const useCanvasUiStore = create<CanvasUiStore>((set) => ({
     editingProjectTitle: "",
     selectedProjectIds: [],
     deleteProjectIds: [],
+    mobileNavOpen: false,
+    setMobileNavOpen: (mobileNavOpen) => set({ mobileNavOpen }),
+    desktopSidebarHidden: false,
+    toggleDesktopSidebar: () => set((state) => ({ desktopSidebarHidden: !state.desktopSidebarHidden })),
     startEditingProject: (editingProjectId, editingProjectTitle) => set({ editingProjectId, editingProjectTitle }),
     setEditingProjectTitle: (editingProjectTitle) => set({ editingProjectTitle }),
     stopEditingProject: () => set({ editingProjectId: null }),

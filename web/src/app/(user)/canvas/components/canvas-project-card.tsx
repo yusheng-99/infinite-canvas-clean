@@ -1,300 +1,137 @@
-"use client";
+import { useState } from "react";
+import { Check, Download, Ellipsis, Pencil, Trash2, Workflow, X } from "lucide-react";
+import { Link, useLocation } from "react-router-dom";
+import { Dropdown, Input } from "antd";
 
-import { useEffect, useState } from "react";
-import { Check, Download, Pencil, Trash2, X } from "lucide-react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import { Button, Input } from "antd";
-
-import { resolveMediaUrl } from "@/services/file-storage";
-import { resolveImageUrl } from "@/services/image-storage";
-
+import { cn } from "@/lib/utils";
+import { getImageThumbnailUrl } from "@/services/image-storage";
+import { getMediaFileUrl } from "@/services/file-storage";
 import { useCanvasStore, type CanvasProject } from "../stores/use-canvas-store";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
+import { CanvasNodeType } from "../types";
 import { exportCanvasProjects } from "../utils/canvas-export";
 
-function collectMediaSources(obj: unknown, sources: Array<{ storageKey?: string; url?: string }> = [], visited = new Set<unknown>()) {
-    if (!obj || typeof obj !== "object" || visited.has(obj)) return sources;
-    visited.add(obj);
-
-    if (Array.isArray(obj)) {
-        for (const item of obj) {
-            collectMediaSources(item, sources, visited);
-        }
-        return sources;
+function ProjectCover({ project, compact }: { project: CanvasProject; compact: boolean }) {
+    const [missing, setMissing] = useState<string[]>([]);
+    const urls: string[] = [];
+    for (const node of project.nodes) {
+        if (node.type !== CanvasNodeType.Image) continue;
+        const url = getImageThumbnailUrl(node.metadata?.storageKey, node.metadata?.content);
+        if (url && !urls.includes(url) && !missing.includes(url)) urls.push(url);
+        if (urls.length === (compact ? 1 : 3)) break;
     }
 
-    const record = obj as Record<string, unknown>;
-
-    const storageKey =
-        typeof record.storageKey === "string" && record.storageKey.includes(":")
-            ? record.storageKey
-            : typeof record.imageStorageKey === "string" && record.imageStorageKey.includes(":")
-            ? record.imageStorageKey
-            : undefined;
-
-    const urlCandidates = [record.imageUrl, record.content, record.coverUrl, record.dataUrl, record.url, record.src];
-    let foundUrl: string | undefined;
-    for (const cand of urlCandidates) {
-        if (typeof cand === "string" && cand.trim()) {
-            foundUrl = cand.trim();
-            break;
-        }
+    if (urls.length) {
+        return (
+            <div className={cn("grid size-full gap-0.5", urls.length === 2 && "grid-cols-2", urls.length === 3 && "grid-cols-[1.65fr_1fr] grid-rows-2")}>
+                {urls.map((url, index) => (
+                    <img
+                        key={url}
+                        src={url}
+                        alt=""
+                        className={cn("size-full min-h-0 min-w-0 object-cover", !index && urls.length === 3 && "row-span-2")}
+                        loading="lazy"
+                        decoding="async"
+                        onError={() => setMissing((items) => [...items, url])}
+                    />
+                ))}
+            </div>
+        );
     }
 
-    if (storageKey || foundUrl) {
-        sources.push({ storageKey, url: foundUrl });
+    const video = project.nodes.find((node) => node.type === CanvasNodeType.Video && (node.metadata?.storageKey || node.metadata?.content))?.metadata;
+    if (video) {
+        return <video src={video.storageKey ? getMediaFileUrl(video.storageKey) : video.content} muted preload="metadata" className="size-full object-cover" />;
     }
-
-    for (const key of Object.keys(record)) {
-        if (key === "viewport" || key === "connections") continue;
-        const val = record[key];
-        if (val && typeof val === "object") {
-            collectMediaSources(val, sources, visited);
-        }
-    }
-
-    return sources;
-}
-
-async function resolveProjectPreviewImages(project: CanvasProject): Promise<string[]> {
-    const rawSources = collectMediaSources(project.nodes);
-    const resolvedUrls: string[] = [];
-
-    for (const source of rawSources) {
-        if (resolvedUrls.length >= 8) break;
-
-        let url = "";
-        if (source.storageKey) {
-            if (source.storageKey.startsWith("image:")) {
-                url = await resolveImageUrl(source.storageKey, source.url || "");
-            } else {
-                url = await resolveMediaUrl(source.storageKey, source.url || "");
-            }
-        } else if (source.url) {
-            url = source.url;
-        }
-
-        if (url && typeof url === "string" && !resolvedUrls.includes(url)) {
-            resolvedUrls.push(url);
-        }
-    }
-
-    return resolvedUrls;
-}
-
-function PreviewGrid({ urls }: { urls: string[] }) {
-    const [validUrls, setValidUrls] = useState<string[]>(urls);
-
-    useEffect(() => {
-        setValidUrls(urls);
-    }, [urls]);
-
-    const handleImageError = (failedUrl: string) => {
-        setValidUrls((prev) => prev.filter((u) => u !== failedUrl));
-    };
-
-    const displayUrls = validUrls.slice(0, 3);
-    const count = displayUrls.length;
-
-    if (count === 0) {
-        return <div className="size-full bg-[radial-gradient(circle_at_2px_2px,rgba(31,90,224,.14)_1px,transparent_0)] bg-[size:14px_14px]" />;
-    }
-
-    const gridColsClass = count === 1 ? "grid-cols-1" : count === 2 ? "grid-cols-2" : "grid-cols-3";
-
+    const text = project.nodes.find((node) => node.type === CanvasNodeType.Text && node.metadata?.content)?.metadata?.content;
     return (
-        <div className={`grid h-36 gap-1 p-2 ${gridColsClass}`}>
-            {displayUrls.map((url, i) => (
-                <img
-                    key={url + i}
-                    src={url}
-                    alt=""
-                    className="h-full w-full object-cover rounded-md border border-border/30"
-                    onError={() => handleImageError(url)}
-                />
-            ))}
+        <div className="dot-surface flex size-full items-center justify-center bg-accent/55">
+            {text && !compact ? (
+                <div className="relative w-[73%] -rotate-3 rounded-lg border border-border bg-card px-4 py-3 shadow-[var(--paper-shadow)]">
+                    <span aria-hidden="true" className="absolute -top-1.5 left-1/2 h-3 w-12 -translate-x-1/2 rotate-6 bg-[#edb456]/60" />
+                    <p className="line-clamp-3 whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground">{text}</p>
+                </div>
+            ) : <Workflow className={cn("fill-accent text-accent-foreground", compact ? "size-5" : "size-14 -rotate-6 rounded-xl border border-border bg-card p-3 shadow-[var(--paper-shadow)]")} strokeWidth={1.8} />}
         </div>
     );
 }
 
-function ListAvatarImage({ urls }: { urls: string[] }) {
-    const [index, setIndex] = useState(0);
-    const [failed, setFailed] = useState(false);
-
-    const currentUrl = urls[index];
-
-    if (failed || !currentUrl) {
-        return <div className="size-full bg-[radial-gradient(circle_at_1px_1px,rgba(31,90,224,.15)_1px,transparent_0)] bg-[size:10px_10px]" />;
-    }
-
-    return (
-        <img
-            src={currentUrl}
-            alt=""
-            className="size-full object-cover transition-transform group-hover:scale-105"
-            onError={() => {
-                if (index + 1 < urls.length) {
-                    setIndex(index + 1);
-                } else {
-                    setFailed(true);
-                }
-            }}
-        />
-    );
-}
-
-export function CanvasProjectCard({
-    project,
-    viewMode = "grid",
-}: {
-    project: CanvasProject;
-    viewMode?: "grid" | "list";
-}) {
-    const navigate = useNavigate();
-    const [searchParams] = useSearchParams();
+export function CanvasProjectCard({ project, viewMode = "grid" }: { project: CanvasProject; viewMode?: "grid" | "list" | "recent" }) {
+    const { search } = useLocation();
     const renameProject = useCanvasStore((state) => state.renameProject);
-    const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
-    const editingId = useCanvasUiStore((state) => state.editingProjectId);
-    const editingTitle = useCanvasUiStore((state) => state.editingProjectTitle);
+    const selected = useCanvasUiStore((state) => viewMode !== "recent" && state.selectedProjectIds.includes(project.id));
+    const editing = useCanvasUiStore((state) => state.editingProjectId === project.id);
+    const title = useCanvasUiStore((state) => state.editingProjectId === project.id ? state.editingProjectTitle : "");
     const startEditing = useCanvasUiStore((state) => state.startEditingProject);
-    const setEditingTitle = useCanvasUiStore((state) => state.setEditingProjectTitle);
+    const setTitle = useCanvasUiStore((state) => state.setEditingProjectTitle);
     const stopEditing = useCanvasUiStore((state) => state.stopEditingProject);
     const toggleSelected = useCanvasUiStore((state) => state.toggleSelectedProjectId);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
-
-    const [previewImages, setPreviewImages] = useState<string[]>([]);
-
-    useEffect(() => {
-        let active = true;
-        resolveProjectPreviewImages(project).then((urls) => {
-            if (active) setPreviewImages(urls);
-        });
-        return () => {
-            active = false;
-        };
-    }, [project]);
-
-    const editing = editingId === project.id;
-    const selected = selectedIds.includes(project.id);
-
-    const open = () => navigate(`/canvas/${project.id}${searchParams.toString() ? `?${searchParams.toString()}` : ""}`);
-    const saveTitle = () => {
-        renameProject(project.id, editingTitle);
+    const list = viewMode === "list";
+    const save = () => {
+        renameProject(project.id, title);
         stopEditing();
     };
 
-    if (viewMode === "list") {
-        return (
-            <article
-                className="studio-card-hover group relative flex cursor-pointer items-center justify-between gap-4 p-4"
-                onClick={() => !editing && open()}
-            >
-                <div className="flex min-w-0 items-center gap-4">
-                    <input
-                        type="checkbox"
-                        checked={selected}
-                        onClick={(event) => event.stopPropagation()}
-                        onChange={(event) => toggleSelected(project.id, event.target.checked)}
-                        className="size-4 accent-primary"
-                        aria-label={`选择 ${project.title}`}
-                    />
-                    <div className="relative flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted/60 border border-border/50">
-                        <ListAvatarImage urls={previewImages} />
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                        {editing ? (
-                            <Input
-                                size="small"
-                                className="max-w-xs"
-                                value={editingTitle}
-                                onClick={(event) => event.stopPropagation()}
-                                onChange={(event) => setEditingTitle(event.target.value)}
-                                onKeyDown={(event) => !event.nativeEvent.isComposing && event.key === "Enter" && saveTitle()}
-                                autoFocus
-                            />
-                        ) : (
-                            <h2 className="truncate text-base font-semibold tracking-tight group-hover:text-primary transition-colors">{project.title}</h2>
-                        )}
-                        <p className="mt-0.5 text-xs text-muted-foreground">
-                            {project.nodes.length} 个节点 · {project.connections.length} 条连线 · 更新于 {new Date(project.updatedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}
-                        </p>
-                    </div>
-                </div>
-
-                <div className="flex items-center gap-1 shrink-0" onClick={(event) => event.stopPropagation()}>
-                    {editing ? (
-                        <>
-                            <Button type="text" size="small" shape="circle" icon={<Check className="size-4 text-emerald-600" />} onClick={saveTitle} aria-label="保存" />
-                            <Button type="text" size="small" shape="circle" icon={<X className="size-4" />} onClick={stopEditing} aria-label="取消" />
-                        </>
-                    ) : (
-                        <>
-                            <Button type="text" size="small" shape="circle" icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects([project], project.title || "无限画布")} aria-label="导出" />
-                            <Button type="text" size="small" shape="circle" icon={<Pencil className="size-4" />} onClick={() => startEditing(project.id, project.title)} aria-label="重命名" />
-                            <Button type="text" size="small" shape="circle" icon={<Trash2 className="size-4 text-destructive/80" />} onClick={() => setDeleteIds([project.id])} aria-label="删除" />
-                        </>
-                    )}
-                </div>
-            </article>
-        );
-    }
-
     return (
-        <article
-            className="studio-card-hover group relative flex cursor-pointer flex-col overflow-hidden"
-            onClick={() => !editing && open()}
-        >
-            <div className="relative h-36 overflow-hidden border-b border-border bg-secondary/70">
-                <PreviewGrid urls={previewImages} />
-                <div className="absolute left-3 top-3 z-10">
-                    <input
-                        type="checkbox"
-                        checked={selected}
-                        onClick={(event) => event.stopPropagation()}
-                        onChange={(event) => toggleSelected(project.id, event.target.checked)}
-                        className="size-4 cursor-pointer accent-primary"
-                        aria-label={`选择 ${project.title}`}
-                    />
-                </div>
-                <div
-                    className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-lg border border-border/70 bg-card/90 p-0.5 opacity-0 backdrop-blur-md transition-opacity group-hover:opacity-100"
-                    onClick={(event) => event.stopPropagation()}
-                >
-                    {editing ? (
-                        <>
-                            <Button type="text" size="small" icon={<Check className="size-3.5 text-emerald-500" />} onClick={saveTitle} aria-label="保存" />
-                            <Button type="text" size="small" icon={<X className="size-3.5" />} onClick={stopEditing} aria-label="取消" />
-                        </>
-                    ) : (
-                        <>
-                            <Button type="text" size="small" icon={<Download className="size-3.5" />} onClick={() => void exportCanvasProjects([project], project.title || "无限画布")} aria-label="导出" />
-                            <Button type="text" size="small" icon={<Pencil className="size-3.5" />} onClick={() => startEditing(project.id, project.title)} aria-label="重命名" />
-                            <Button type="text" size="small" icon={<Trash2 className="size-3.5 text-destructive" />} onClick={() => setDeleteIds([project.id])} aria-label="删除" />
-                        </>
-                    )}
-                </div>
+        <article className={cn("studio-card-hover group relative flex min-w-0 overflow-hidden", list ? "items-center gap-3 px-3 py-2.5" : "flex-col p-1.5", selected && "border-primary bg-accent/40")}>
+            {viewMode !== "recent" && (
+                <input
+                    type="checkbox"
+                    checked={selected}
+                    onChange={(event) => toggleSelected(project.id, event.target.checked)}
+                    className={cn("z-10 size-4 shrink-0 cursor-pointer accent-primary", !list && "absolute left-3 top-3 transition-opacity focus-visible:opacity-100 group-hover:opacity-100", !list && !selected && "pointer-fine:opacity-0")}
+                    aria-label={`选择 ${project.title}`}
+                />
+            )}
+            <div className={cn("shrink-0 overflow-hidden bg-secondary", list ? "size-12 rounded-lg" : "aspect-[1.85] w-full rounded-xl")}>
+                <ProjectCover project={project} compact={list} />
             </div>
-
-            <div className="flex flex-1 flex-col justify-between p-4">
-                <div>
+            <div className={cn("flex min-w-0 flex-1 items-center gap-2", !list && "px-2 pt-2.5 pb-1.5")}>
+                <div className="min-w-0 flex-1 self-start">
                     {editing ? (
                         <Input
                             size="small"
-                            value={editingTitle}
-                            onClick={(event) => event.stopPropagation()}
-                            onChange={(event) => setEditingTitle(event.target.value)}
-                            onKeyDown={(event) => !event.nativeEvent.isComposing && event.key === "Enter" && saveTitle()}
+                            value={title}
+                            aria-label="画布名称"
+                            onChange={(event) => setTitle(event.target.value)}
+                            onKeyDown={(event) => {
+                                if (event.nativeEvent.isComposing) return;
+                                if (event.key === "Enter") save();
+                                if (event.key === "Escape") stopEditing();
+                            }}
                             autoFocus
                         />
                     ) : (
-                        <h2 className="truncate text-base font-semibold tracking-tight text-foreground transition-colors group-hover:text-primary">{project.title}</h2>
+                        <h3 className="truncate text-[15px] font-semibold">
+                            <Link className="text-foreground transition-colors after:absolute after:inset-0 hover:text-primary" to={`/canvas/${project.id}${search}`}>{project.title}</Link>
+                        </h3>
                     )}
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+                        <span>{project.nodes.length} 节点 · {project.connections.length} 连线</span>
+                        <time dateTime={project.updatedAt} title="最后更新">{new Date(project.updatedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</time>
+                    </div>
                 </div>
-                <div className="mt-3 flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
-                    <span>{project.nodes.length} 节点 · {project.connections.length} 连线</span>
-                    <span>{new Date(project.updatedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
-                </div>
+                {editing ? (
+                    <div className="flex shrink-0">
+                        <button type="button" className="icon-button size-7 text-primary" onClick={save} aria-label="保存名称"><Check className="size-4" /></button>
+                        <button type="button" className="icon-button size-7" onClick={stopEditing} aria-label="取消重命名"><X className="size-4" /></button>
+                    </div>
+                ) : (
+                    <Dropdown
+                        trigger={["click"]}
+                        menu={{
+                            items: [
+                                { key: "rename", label: "重命名", icon: <Pencil className="size-4" />, onClick: () => startEditing(project.id, project.title) },
+                                { key: "export", label: "导出画布", icon: <Download className="size-4" />, onClick: () => void exportCanvasProjects([project], project.title || "无限画布") },
+                                { type: "divider" },
+                                { key: "delete", label: "删除画布", danger: true, icon: <Trash2 className="size-4" />, onClick: () => setDeleteIds([project.id]) },
+                            ],
+                        }}
+                    >
+                        <button type="button" className="icon-button relative size-8" aria-label={`${project.title} 的更多操作`}><Ellipsis className="size-5" /></button>
+                    </Dropdown>
+                )}
             </div>
         </article>
     );

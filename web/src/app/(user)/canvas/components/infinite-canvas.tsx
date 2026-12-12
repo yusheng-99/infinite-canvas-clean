@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -10,6 +10,7 @@ type InfiniteCanvasProps = {
     containerRef: React.RefObject<HTMLDivElement | null>;
     viewport: ViewportTransform;
     backgroundMode?: CanvasBackgroundMode;
+    interactionMode?: "select" | "pan";
     onViewportChange: (viewport: ViewportTransform) => void;
     onViewportInteraction?: () => void;
     onCanvasMouseDown?: (event: React.PointerEvent<HTMLDivElement>) => void;
@@ -19,10 +20,13 @@ type InfiniteCanvasProps = {
     children: React.ReactNode;
 };
 
-export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines", onViewportChange, onViewportInteraction, onCanvasMouseDown, onCanvasDoubleClick, onContextMenu, onDrop, children }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines", interactionMode = "select", onViewportChange, onViewportInteraction, onCanvasMouseDown, onCanvasDoubleClick, onContextMenu, onDrop, children }: InfiniteCanvasProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const contentRef = useRef<HTMLDivElement>(null);
     const gridRef = useRef<HTMLDivElement>(null);
+    const [isSpacePressed, setIsSpacePressed] = useState(false);
+    const spacePressedRef = useRef(false);
+    const isPanMode = interactionMode === "pan" || isSpacePressed;
     const panState = useRef({
         isPanning: false,
         startX: 0,
@@ -50,6 +54,37 @@ export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines
         },
         [],
     );
+
+    useEffect(() => {
+        const isEditableTarget = (target: EventTarget | null) => {
+            const el = target instanceof Element ? target : null;
+            return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || Boolean(el?.closest("[contenteditable='true'],[data-canvas-no-zoom]"));
+        };
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.code !== "Space" || event.repeat || isEditableTarget(event.target)) return;
+            event.preventDefault();
+            if (!spacePressedRef.current) {
+                spacePressedRef.current = true;
+                setIsSpacePressed(true);
+            }
+        };
+        const clearSpace = () => {
+            if (!spacePressedRef.current) return;
+            spacePressedRef.current = false;
+            setIsSpacePressed(false);
+        };
+        const handleKeyUp = (event: KeyboardEvent) => {
+            if (event.code === "Space") clearSpace();
+        };
+        window.addEventListener("keydown", handleKeyDown);
+        window.addEventListener("keyup", handleKeyUp);
+        window.addEventListener("blur", clearSpace);
+        return () => {
+            window.removeEventListener("keydown", handleKeyDown);
+            window.removeEventListener("keyup", handleKeyUp);
+            window.removeEventListener("blur", clearSpace);
+        };
+    }, []);
 
     const commitViewport = useCallback(() => {
         if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
@@ -97,10 +132,28 @@ export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines
     };
 
     const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+        if (panState.current.isPanning) return;
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest("[data-canvas-no-zoom]")) return;
         if (target?.closest("[data-connection-create-menu]")) return;
         const isBackgroundClick = !target?.closest("[data-node-id],[data-connection-id]");
+
+        if (event.button === 0 && (interactionMode === "pan" || spacePressedRef.current)) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.currentTarget.setPointerCapture(event.pointerId);
+            const currentViewport = viewportRef.current;
+            panState.current = {
+                isPanning: true,
+                startX: event.clientX,
+                startY: event.clientY,
+                initialX: currentViewport.x,
+                initialY: currentViewport.y,
+                hasMoved: false,
+            };
+            document.body.style.cursor = "grabbing";
+            return;
+        }
 
         if (event.button === 0 && isBackgroundClick) {
             event.preventDefault();
@@ -127,7 +180,23 @@ export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines
 
     };
 
+    const handlePointerDownCapture = (event: React.PointerEvent<HTMLDivElement>) => {
+        if (event.button !== 0 || (interactionMode !== "pan" && !spacePressedRef.current)) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest("[data-canvas-no-zoom],[data-connection-create-menu]")) return;
+        handlePointerDown(event);
+    };
+
+    const handleMouseDownCapture = (event: React.MouseEvent<HTMLDivElement>) => {
+        if (event.button !== 0 || (interactionMode !== "pan" && !spacePressedRef.current)) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest("[data-canvas-no-zoom],[data-connection-create-menu]")) return;
+        event.preventDefault();
+        event.stopPropagation();
+    };
+
     const handleDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+        if (interactionMode === "pan" || spacePressedRef.current) return;
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest("[data-canvas-no-zoom],[data-node-id],[data-connection-id],[data-connection-create-menu]")) return;
         onCanvasDoubleClick?.(event);
@@ -155,7 +224,7 @@ export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines
 
             if (panState.current.hasMoved) commitViewport();
             panState.current.isPanning = false;
-            document.body.style.cursor = "default";
+            document.body.style.cursor = "";
         };
 
         window.addEventListener("pointermove", handlePointerMove);
@@ -178,8 +247,10 @@ export function InfiniteCanvas({ containerRef, viewport, backgroundMode = "lines
     return (
         <div
             ref={containerRef}
-            className="relative h-full w-full cursor-default select-none overflow-hidden"
+            className={`relative h-full w-full select-none overflow-hidden ${isPanMode ? "cursor-grab" : "cursor-default"}`}
             style={{ background: theme.canvas.background }}
+            onPointerDownCapture={handlePointerDownCapture}
+            onMouseDownCapture={handleMouseDownCapture}
             onPointerDown={handlePointerDown}
             onDoubleClick={handleDoubleClick}
             onWheel={handleWheel}

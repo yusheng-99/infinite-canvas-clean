@@ -1,60 +1,30 @@
-export type IndexedDbStoreUsage = { name: string; records: number; bytes: number };
-export type IndexedDbDatabaseUsage = { name: string; version: number; bytes: number; stores: IndexedDbStoreUsage[] };
-export type LocalStorageUsage = { usage: number; quota: number; contentBytes: number; databases: IndexedDbDatabaseUsage[] };
+import { WORKSPACE_STORAGE_BASE, readLegacyIndexedDbSummary, type LegacyIndexedDbSummary } from "@/lib/local-storage-client";
+
+export type WorkspaceStoreUsage = { name: string; label: string; records: number; bytes: number };
+export type LocalStorageUsage = {
+    workspaceDir: string;
+    totalBytes: number;
+    diskFree: number;
+    diskTotal: number;
+    stores: WorkspaceStoreUsage[];
+    legacy: LegacyIndexedDbSummary;
+};
 
 export async function readLocalStorageUsage(): Promise<LocalStorageUsage> {
-    if (!window.indexedDB) throw new Error("当前浏览器不支持读取本地存储占用");
-    const [estimate, database] = await Promise.all([navigator.storage?.estimate?.().catch((): StorageEstimate => ({})) ?? Promise.resolve<StorageEstimate>({}), readDatabaseUsage("infinite-canvas")]);
-    return { usage: estimate.usage ?? database.bytes, quota: estimate.quota ?? 0, contentBytes: database.bytes, databases: [database] };
-}
-
-function readDatabaseUsage(name: string) {
-    return new Promise<IndexedDbDatabaseUsage>((resolve, reject) => {
-        const request = indexedDB.open(name);
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-            const database = request.result;
-            const names = Array.from(database.objectStoreNames);
-            if (!names.length) {
-                database.close();
-                resolve({ name, version: database.version, bytes: 0, stores: [] });
-                return;
-            }
-            const transaction = database.transaction(names, "readonly");
-            Promise.all(names.map((storeName) => readStoreUsage(transaction.objectStore(storeName))))
-                .then((stores) => resolve({ name, version: database.version, bytes: stores.reduce((total, store) => total + store.bytes, 0), stores: stores.sort((a, b) => b.bytes - a.bytes) }))
-                .catch(reject)
-                .finally(() => database.close());
-        };
-    });
-}
-
-function readStoreUsage(store: IDBObjectStore) {
-    return new Promise<IndexedDbStoreUsage>((resolve, reject) => {
-        let records = 0;
-        let bytes = 0;
-        const request = store.openCursor();
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-            const cursor = request.result;
-            if (!cursor) {
-                resolve({ name: store.name, records, bytes });
-                return;
-            }
-            records += 1;
-            bytes += valueBytes(cursor.value);
-            cursor.continue();
-        };
-    });
-}
-
-function valueBytes(value: unknown) {
-    if (value instanceof Blob) return value.size;
-    if (value instanceof ArrayBuffer) return value.byteLength;
-    if (ArrayBuffer.isView(value)) return value.byteLength;
-    try {
-        return new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value) || "").byteLength;
-    } catch {
-        return 0;
+    const [response, legacy] = await Promise.all([
+        fetch(`${WORKSPACE_STORAGE_BASE}/usage`, { credentials: "same-origin" }),
+        readLegacyIndexedDbSummary(),
+    ]);
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload) {
+        throw new Error(payload?.error?.message || `读取本地存储占用失败：${response.status}`);
     }
+    return {
+        workspaceDir: String(payload.workspace_dir || ""),
+        totalBytes: Number(payload.total_bytes || 0),
+        diskFree: Number(payload.disk_free || 0),
+        diskTotal: Number(payload.disk_total || 0),
+        stores: Array.isArray(payload.stores) ? payload.stores : [],
+        legacy,
+    };
 }

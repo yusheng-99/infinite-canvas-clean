@@ -1,4 +1,4 @@
-import localforage from "localforage";
+import { createLocalKvStore } from "@/lib/local-storage-client";
 
 export type PromptVariant = { content: string; contributor?: string; notes?: string; images?: string[] };
 export type PromptItem = {
@@ -26,7 +26,7 @@ export const PROMPT_SOURCES = [
     { label: "Prompt-Manager", value: PROMPT_MANAGER_SOURCE },
 ] as const;
 
-const cache = localforage.createInstance({ name: "infinite-canvas", storeName: "prompt_cache" });
+const cache = createLocalKvStore("prompt_cache");
 const cacheTtlMs = 60 * 60 * 1000;
 
 export async function fetchPromptData(sourceUrl: string, signal?: AbortSignal) {

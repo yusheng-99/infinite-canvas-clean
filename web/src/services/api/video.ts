@@ -6,11 +6,11 @@ import { isRay314VideoModel, normalizeRay314Duration, normalizeRay314Ratio, norm
 import { getMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildSeedancePromptText, isSeedanceVideoConfig, normalizeSeedanceDuration, normalizeSeedanceRatio, normalizeSeedanceResolution, seedanceVideoReferenceError, SEEDANCE_REFERENCE_LIMITS } from "@/lib/seedance-video";
-import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
+import { RETIRED_BUILTIN_SOURCE_MESSAGE, buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import { runModelScript } from "./model-script";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
-import { BuiltinRequestError, builtinTaskStates, internalRequest } from "./builtin";
+import { builtinTaskStates } from "./builtin";
 
 type VideoResponse = { id: string; status?: string; error?: { message?: string }; url?: string; result_url?: string; video_url?: string; content?: { video_url?: string; url?: string } | null };
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
@@ -45,19 +45,18 @@ function aiHeaders(config: AiConfig, contentType?: string) {
 
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], videoReferences: ReferenceVideo[] = [], audioReferences: ReferenceAudio[] = [], options?: RequestOptions): Promise<VideoGenerationResult> {
     const task = await createVideoGenerationTask(config, prompt, references, videoReferences, audioReferences, options);
-    if (task.provider !== "builtin" && (task.provider !== "script" || task.remote)) await options?.onTask?.(task);
+    if (task.provider !== "script" || task.remote) await options?.onTask?.(task);
     return waitForVideoGenerationTask(config, task, options);
 }
 
 export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
-    if (task.provider === "builtin") await resumeBuiltinVideo(task, options?.signal);
     const delayMs = task.provider === "seedance" ? 5000 : 2500;
     const maxAttempts = task.provider === "seedance" ? 120 : 240;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const state = await pollVideoGenerationTask(config, task, options);
         if (state.status === "completed") return state.result;
-        if (state.status === "failed") throw new Error(state.error, { cause: "video_task_failed" });
+        if (state.status === "failed") throw new Error(state.error, { cause: task.provider === "builtin" ? "builtin_source_removed" : "video_task_failed" });
         if (attempt === maxAttempts - 1) throw new Error(`${task.provider === "seedance" ? "Seedance " : ""}视频生成超时，请稍后重试`);
         await delay(delayMs, options?.signal);
     }
@@ -67,27 +66,7 @@ export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGe
 export async function createVideoGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], videoReferences: ReferenceVideo[] = [], audioReferences: ReferenceAudio[] = [], options?: RequestOptions): Promise<VideoGenerationTask> {
     const selectedModel = (config.model || config.videoModel).trim();
     const requestConfig = resolveModelRequestConfig(config, selectedModel);
-    if (requestConfig.builtinSource) {
-        if (requestConfig.builtinSource !== "adobe") throw new Error("当前内置渠道不支持视频");
-        if (references.length > 2 || videoReferences.length || audioReferences.length) throw new Error("当前内置 Adobe 视频最多使用两张参考图，不接收参考视频或音频");
-        const images = await Promise.all(references.map(imageToDataUrl));
-        const ray = isRay314VideoModel(requestConfig.model);
-        const seedance = requestConfig.model.toLowerCase().startsWith("firefly-seedance2");
-        const aspectRatio = ray ? normalizeRay314Ratio(config.size) : seedance ? normalizeSeedanceRatio(config.size) : !config.size || config.size === "auto" ? "16:9" : config.size.includes(":") ? config.size : pixelAspectRatio(config.size);
-        const seconds = ray ? normalizeRay314Duration(config.videoSeconds) : seedance ? Math.max(4, normalizeSeedanceDuration(config.videoSeconds)) : Number(config.videoSeconds) || 6;
-        options?.signal?.throwIfAborted();
-        const task: VideoGenerationTask = { id: nanoid(), provider: "builtin", model: selectedModel, baseUrl: "/api/internal" };
-        await options?.onTask?.(task);
-        try {
-            await internalRequest("/videos", { method: "POST", body: JSON.stringify({ client_task_id: task.id, source: "adobe", model: requestConfig.model, prompt, seconds, aspect_ratio: aspectRatio, resolution: normalizeVideoResolution(config.vquality), generate_audio: boolConfig(config.videoGenerateAudio, true), images }), signal: options?.signal });
-        } catch (error) {
-            if (options?.signal?.aborted) throw error;
-            if (error instanceof BuiltinRequestError && [400, 401, 403, 413, 422].includes(error.status)) throw new Error(error.message, { cause: "video_task_failed" });
-            // Keep the original ID if submission acknowledgement was lost.
-            if ((await builtinTaskStates([task.id], options?.signal)).missing_ids.length) throw error;
-        }
-        return task;
-    }
+    if (requestConfig.builtinSource) throw new Error("当前内置渠道不支持视频，请选择外部视频渠道");
     const script = resolveModelScript(config, selectedModel);
     if (script) return createScriptVideoTask(requestConfig, selectedModel, script, prompt, references, videoReferences, audioReferences, options);
     assertVideoConfig(requestConfig, requestConfig.model);
@@ -102,16 +81,13 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
 }
 
 export async function pollVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
-    const requestConfig = resolveModelRequestConfig(config, task.model);
+    // Legacy built-in video references are read-only. No new video or resume requests.
     if (task.provider === "builtin") {
-        const response = await builtinTaskStates([task.id], options?.signal);
-        const state = response.items[0];
-        if (!state) throw new Error("原视频任务尚未确认，请核对调用日志；保留原编号，不会重新提交");
-        if (state.status === "success") return { status: "completed", result: { url: state.data?.[0]?.url, mimeType: "video/mp4" } };
-        if (state.status === "error") return { status: "failed", error: state.error || "视频生成失败" };
-        if (state.status === "interrupted") throw new Error(`${state.error || "任务中断"}；请继续查询原任务，不会重新提交`);
-        return { status: "pending" };
+        const state = (await builtinTaskStates([task.id], options?.signal)).items[0];
+        if (state?.status === "success") return { status: "completed", result: { url: state.data?.[0]?.url, mimeType: "video/mp4" } };
+        return { status: "failed", error: RETIRED_BUILTIN_SOURCE_MESSAGE };
     }
+    const requestConfig = resolveModelRequestConfig(config, task.model);
     if (task.baseUrl && task.baseUrl.replace(/\/+$/, "") !== requestConfig.baseUrl.replace(/\/+$/, "")) throw new Error("原视频任务的渠道地址已改变，请恢复原渠道后查询");
     if (task.provider === "script") {
         if (task.remote) {
@@ -133,12 +109,6 @@ export async function pollVideoGenerationTask(config: AiConfig, task: VideoGener
     assertVideoConfig(requestConfig, requestConfig.model);
     if (task.provider === "chatgpt2api") return task.url ? { status: "completed", result: await videoResultFromUrl(task.url, options) } : { status: "failed", error: "视频接口没有返回地址" };
     return task.provider === "seedance" ? pollSeedanceTask(requestConfig, task, options) : pollOpenAIVideoTask(requestConfig, task, options);
-}
-
-export async function resumeBuiltinVideo(task: VideoGenerationTask, signal?: AbortSignal) {
-    if (task.provider !== "builtin") return;
-    const state = (await builtinTaskStates([task.id], signal)).items[0];
-    if (state?.status === "interrupted" && state.resumable) await internalRequest(`/tasks/${encodeURIComponent(task.id)}/resume`, { method: "POST", signal });
 }
 
 async function createScriptVideoTask(config: AiConfig, model: string, script: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], options?: RequestOptions): Promise<VideoGenerationTask> {
@@ -371,14 +341,6 @@ function assertVideoConfig(config: AiConfig, model: string) {
 function normalizeVideoSeconds(value: string) {
     const seconds = Math.floor(Number(value) || 6);
     return String(Math.max(1, Math.min(20, seconds)));
-}
-
-function pixelAspectRatio(value: string) {
-    const [width, height] = value.split("x").map(Number);
-    const gcd = (a: number, b: number): number => b ? gcd(b, a % b) : a;
-    if (!width || !height) throw new Error("视频尺寸格式不正确");
-    const divisor = gcd(width, height);
-    return `${width / divisor}:${height / divisor}`;
 }
 
 function normalizeVideoSize(value: string) {

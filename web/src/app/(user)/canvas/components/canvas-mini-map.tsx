@@ -10,6 +10,14 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const containerRef = useRef<HTMLDivElement>(null);
     const [isDragging, setIsDragging] = useState(false);
+    const colors = {
+        [CanvasNodeType.Image]: "var(--chart-2)",
+        [CanvasNodeType.Video]: "var(--chart-4)",
+        [CanvasNodeType.Audio]: "var(--chart-5)",
+        [CanvasNodeType.Config]: theme.node.activeStroke,
+        [CanvasNodeType.Group]: theme.node.faint,
+        [CanvasNodeType.Text]: theme.node.muted,
+    };
     const width = 240;
     const height = 160;
 
@@ -97,7 +105,7 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
     };
 
     return (
-        <div className="absolute bottom-24 left-6 z-50 overflow-hidden rounded-lg border shadow-2xl backdrop-blur-sm" style={{ width, height, background: theme.toolbar.panel, borderColor: theme.toolbar.border }}>
+        <div className="absolute left-3 z-50 overflow-hidden rounded-xl border shadow-[var(--shadow)] backdrop-blur-sm sm:left-5" style={{ bottom: viewportSize.width < 1020 ? 142 : 84, width, height, background: theme.toolbar.panel, borderColor: theme.toolbar.border }}>
             <div
                 ref={containerRef}
                 className="relative h-full w-full cursor-crosshair"
@@ -115,7 +123,6 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
             >
                 {nodes.map((node) => {
                     const pos = toMinimap(node.position.x, node.position.y);
-                    const color = node.type === CanvasNodeType.Image ? "#10b981" : node.type === CanvasNodeType.Video ? "#f97316" : node.type === CanvasNodeType.Audio ? "#a855f7" : node.type === CanvasNodeType.Config ? "#60a5fa" : node.type === CanvasNodeType.Group ? "#94a3b8" : theme.node.muted;
                     return (
                         <div
                             key={node.id}
@@ -125,7 +132,7 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
                                 top: pos.y,
                                 width: Math.max(node.width * scale, 2),
                                 height: Math.max(node.height * scale, 2),
-                                backgroundColor: color,
+                                backgroundColor: colors[node.type],
                                 opacity: 0.8,
                             }}
                         />

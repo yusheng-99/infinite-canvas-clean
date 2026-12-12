@@ -1,7 +1,6 @@
 "use client";
 
-import localforage from "localforage";
-
+import { createLocalKvStore } from "@/lib/local-storage-client";
 import { getMediaBlob, resolveMediaUrl, setMediaBlob } from "@/services/file-storage";
 import { getImageBlob, resolveImageUrl, setImageBlob } from "@/services/image-storage";
 import { downloadWebdavFile, uploadWebdavFile, WEBDAV_MANIFEST_FILE_NAME } from "@/services/webdav-sync";
@@ -77,8 +76,8 @@ export type AppSyncProgressEvent = {
 export type AppSyncProgress = (event: AppSyncProgressEvent) => void;
 
 const FILE_CONCURRENCY = 3;
-const imageLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
-const videoLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
+const imageLogStore = createLocalKvStore("image_generation_logs");
+const videoLogStore = createLocalKvStore("video_generation_logs");
 type LogStore = typeof imageLogStore;
 const storageKeyPattern = /^(image|video|audio|file|video-reference|audio-reference):/;
 
@@ -286,11 +285,12 @@ async function readStoredLogs(store: LogStore) {
 }
 
 async function replaceStoredLogs(store: LogStore, logs: StoredLog[]) {
-    await store.clear();
-    await runWithConcurrency(logs, FILE_CONCURRENCY, async (log) => {
+    const items: Record<string, StoredLog> = {};
+    for (const log of logs) {
         const id = getStringField(log, "id");
-        if (id) await store.setItem(id, log);
-    });
+        if (id) items[id] = log;
+    }
+    await store.replaceAll(items);
 }
 
 export function mergeCanvasData(local: CanvasDomainData, remote: CanvasDomainData): CanvasDomainData {

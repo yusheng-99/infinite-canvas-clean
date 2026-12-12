@@ -1,4 +1,4 @@
-import { modelOptionName, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
+import { modelOptionName, resolveModelChannel, type AiConfig } from "@/stores/use-config-store";
 
 export const ray314ResolutionOptions = [
     { value: "720", label: "720p" },
@@ -33,8 +33,9 @@ export function isRay314VideoModel(model: string) {
 }
 
 export function isRay314VideoConfig(config: AiConfig | Pick<AiConfig, "model" | "videoModel" | "baseUrl">) {
-    const requestConfig = "channels" in config ? resolveModelRequestConfig(config, config.model || config.videoModel) : config;
-    return isRay314VideoModel(requestConfig.model || requestConfig.videoModel);
+    const value = config.model || config.videoModel;
+    if ("channels" in config && !resolveModelChannel(config, value)) return false;
+    return isRay314VideoModel(value);
 }
 
 export function normalizeRay314Resolution(value: string) {

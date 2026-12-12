@@ -2,7 +2,7 @@
 
 import type { CSSProperties } from "react";
 import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Square, Video } from "lucide-react";
-import { Button, InputNumber, Segmented } from "antd";
+import { Button, ConfigProvider, InputNumber, Segmented } from "antd";
 
 import { ModelPicker } from "@/components/model-picker";
 import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
@@ -42,11 +42,23 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
         <div className="flex h-full w-full cursor-move flex-col px-3 pb-3 pt-7 text-sm" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
             <div className="mb-2 flex items-center justify-between gap-3">
                 <div className="shrink-0 text-sm font-semibold">生成配置</div>
-                <div className="cursor-default" onMouseDown={(event) => event.stopPropagation()}>
+                <ConfigProvider theme={{ components: { Segmented: {
+                    trackBg: "transparent",
+                    itemColor: theme.node.muted,
+                    itemHoverColor: theme.node.text,
+                    itemHoverBg: theme.toolbar.itemHover,
+                    itemActiveBg: theme.toolbar.itemHover,
+                    itemSelectedBg: theme.toolbar.activeBg,
+                    itemSelectedColor: theme.toolbar.activeText,
+                    boxShadowTertiary: "none",
+                    borderRadiusXS: 6,
+                } } }}>
                     <Segmented
                         size="small"
                         className="canvas-config-mode !rounded-md !p-0.5"
+                        styles={{ item: { transform: "none", zIndex: 0 } }}
                         value={mode}
+                        onMouseDown={(event) => event.stopPropagation()}
                         onChange={(value) => onConfigChange(node.id, { generationMode: value as CanvasGenerationMode })}
                         options={[
                             {
@@ -87,7 +99,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                             },
                         ]}
                     />
-                </div>
+                </ConfigProvider>
             </div>
 
             <div className="mb-2 flex flex-wrap gap-1.5">
@@ -101,7 +113,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                 </button>
             </div>
 
-            <div className="mb-2 grid min-w-0 cursor-default grid-cols-[minmax(0,1fr)_148px] items-center gap-2" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="mb-2 grid min-w-0 cursor-default grid-cols-[minmax(0,1fr)_132px] items-center gap-2" onMouseDown={(event) => event.stopPropagation()}>
                 <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability={mode} onMissingConfig={() => openConfigDialog(true)} fullWidth />
                 {mode === "video" ? (
                     <CanvasVideoSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />

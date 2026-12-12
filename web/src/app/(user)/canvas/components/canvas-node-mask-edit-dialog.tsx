@@ -5,6 +5,8 @@ import { Button, Input, Modal, Slider } from "antd";
 import { Brush, Eraser, RotateCcw, WandSparkles, X } from "lucide-react";
 
 import { readImageMeta } from "@/lib/image-utils";
+import { canvasThemes } from "@/lib/canvas-theme";
+import { useThemeStore } from "@/stores/use-theme-store";
 
 export type CanvasImageMaskEditPayload = {
     prompt: string;
@@ -14,7 +16,6 @@ export type CanvasImageMaskEditPayload = {
 type DrawMode = "paint" | "erase";
 
 const defaultBrushSize = 100;
-const maskFillColor = "rgba(37, 99, 235, .38)";
 const maskBorderColor = "rgba(255, 255, 255, .72)";
 
 export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm }: { dataUrl: string; open: boolean; onClose: () => void; onConfirm: (payload: CanvasImageMaskEditPayload) => void }) {
@@ -103,7 +104,7 @@ export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm }: 
     return (
         <Modal title={null} open={open && Boolean(dataUrl)} onCancel={onClose} footer={null} width={980} centered destroyOnHidden>
             <div className="grid gap-5 lg:grid-cols-[minmax(360px,1fr)_320px]">
-                <div className="flex min-h-[360px] items-center justify-center rounded-xl border border-black/10 bg-transparent p-0 dark:border-white/10">
+                <div className="flex min-h-[360px] items-center justify-center rounded-xl border border-border bg-transparent p-0">
                     <div className="relative inline-block max-w-full overflow-hidden rounded-lg bg-transparent select-none">
                         <img src={dataUrl} alt="" className="block max-h-[68vh] max-w-full bg-transparent" draggable={false} />
                         {image ? (
@@ -222,7 +223,7 @@ function renderMaskPreview(maskCanvas: HTMLCanvasElement, previewCanvas: HTMLCan
     const context = previewCanvas?.getContext("2d");
     if (!previewCanvas || !context) return;
     context.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
-    context.fillStyle = maskFillColor;
+    context.fillStyle = canvasThemes[useThemeStore.getState().theme].canvas.mask;
     context.fillRect(0, 0, previewCanvas.width, previewCanvas.height);
     context.globalCompositeOperation = "destination-in";
     context.drawImage(maskCanvas, 0, 0);

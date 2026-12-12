@@ -17,30 +17,7 @@ from fastapi import HTTPException
 from services.proxy_service import proxy_settings
 from utils.log import logger
 
-FIREFLY_IMAGE_MODEL = "firefly-gpt-image-2"
-FIREFLY_GPT_IMAGE_25_FLARE_MODEL = "firefly-gpt-image-2.5-flare"
-FIREFLY_GPT_IMAGE_25_SUNBURST_MODEL = "firefly-gpt-image-2.5-sunburst"
-FIREFLY_GPT_IMAGE_25_MODELS = {
-    FIREFLY_GPT_IMAGE_25_FLARE_MODEL,
-    FIREFLY_GPT_IMAGE_25_SUNBURST_MODEL,
-}
-FIREFLY_GPT_IMAGE_26_FLARE_MODEL = "firefly-gpt-image-2.6-flare"
-FIREFLY_GPT_IMAGE_26_SUNBURST_MODEL = "firefly-gpt-image-2.6-sunburst"
-FIREFLY_GPT_IMAGE_26_MODELS = {
-    FIREFLY_GPT_IMAGE_26_FLARE_MODEL,
-    FIREFLY_GPT_IMAGE_26_SUNBURST_MODEL,
-}
-FIREFLY_IMAGE_MODELS = {
-    FIREFLY_IMAGE_MODEL,
-    *FIREFLY_GPT_IMAGE_25_MODELS,
-    *FIREFLY_GPT_IMAGE_26_MODELS,
-    "firefly-image-4",
-    "firefly-nano-banana",
-    "firefly-nano-banana-pro",
-    "firefly-nano-banana2",
-}
-FIREFLY_VIDEO_MODELS = {"firefly-sora2", "firefly-seedance2", "firefly-seedance2-fast", "firefly-veo31", "firefly-veo31-fast", "firefly-kling-o3", "firefly-kling3", "firefly-ray314"}
-BASE_IMAGE_MODELS = {"gpt-image-2", "codex-gpt-image-2"} | FIREFLY_IMAGE_MODELS
+BASE_IMAGE_MODELS = {"gpt-image-2", "codex-gpt-image-2"}
 IMAGE_MODEL_PLAN_TYPES = ("plus", "team", "pro")
 CODEX_IMAGE_MODEL = "codex-gpt-image-2"
 PREFIXED_CODEX_IMAGE_MODELS = {
@@ -155,11 +132,6 @@ def is_supported_image_model(model: object) -> bool:
 def is_codex_image_model(model: object) -> bool:
     _, base_model = split_image_model(model)
     return base_model == CODEX_IMAGE_MODEL
-
-
-def is_firefly_image_model(model: object) -> bool:
-    _, base_model = split_image_model(model)
-    return base_model in FIREFLY_IMAGE_MODELS
 
 
 def is_image_chat_request(body: dict[str, object]) -> bool:

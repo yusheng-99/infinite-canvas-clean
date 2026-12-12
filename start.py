@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import ctypes
 import json
 import os
 import shutil
@@ -22,18 +23,28 @@ def stop_process(process):
     if process.poll() is not None:
         return
     if os.name == "nt":
-        try:
-            process.send_signal(signal.CTRL_BREAK_EVENT)
-            process.wait(timeout=5)
-            return
-        except (OSError, subprocess.TimeoutExpired):
-            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        process.wait(timeout=5)
     else:
         os.killpg(process.pid, signal.SIGTERM)
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
+
+
+def is_pid_running(pid):
+    if not pid:
+        return False
+    if os.name == "nt":
+        flags = subprocess.CREATE_NO_WINDOW
+        output = subprocess.check_output(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], text=True, errors="replace", creationflags=flags)
+        return any(len(row) > 1 and row[1] == str(pid) for row in csv.reader(output.splitlines()))
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
 
 
 def main():
@@ -45,25 +56,24 @@ def main():
         if not STATE.exists():
             print("Canvas is not running under the unified launcher.")
             return
+        state = json.loads(STATE.read_text())
         STOP.touch()
-        for _ in range(100):
-            if not STATE.exists():
-                print("Canvas services stopped.")
-                return
-            time.sleep(.2)
-        raise SystemExit("Stop requested; inspect data/runtime if shutdown has not finished.")
+        if is_pid_running(state.get("launcher")):
+            for _ in range(100):
+                if not STATE.exists():
+                    print("Canvas services stopped.")
+                    return
+                time.sleep(.2)
+        for pid in [state.get("launcher"), *(state.get("children") or [])]:
+            if os.name == "nt" and pid:
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        STATE.unlink(missing_ok=True)
+        STOP.unlink(missing_ok=True)
+        print("Canvas services stopped.")
+        return
     if STATE.exists():
         pid = json.loads(STATE.read_text())["launcher"]
-        if os.name == "nt":
-            output = subprocess.check_output(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], text=True, errors="replace")
-            running = any(len(row) > 1 and row[1] == str(pid) for row in csv.reader(output.splitlines()))
-        else:
-            try:
-                os.kill(pid, 0)
-                running = True
-            except ProcessLookupError:
-                running = False
-        if running:
+        if is_pid_running(pid):
             raise SystemExit("Canvas is already running. Use python start.py --stop first.")
         STATE.unlink()
     for port in (3000, 3001):
@@ -75,15 +85,18 @@ def main():
     package_manager = shutil.which("bun") or shutil.which("npm.cmd" if os.name == "nt" else "npm")
     if not package_manager:
         raise SystemExit("Install Bun or Node.js/npm first.")
-    subprocess.run(["uv", "sync", "--project", str(ROOT / "backend"), "--frozen", "--no-dev", "--no-install-project"], check=True)
-    if os.name == "nt":
-        subprocess.run([sys.executable, str(ROOT / "backend/scripts/install-firefly-browser.py")], check=True)
+    no_console = os.name == "nt" and not ctypes.windll.kernel32.GetConsoleWindow()
+    setup_flags = {"creationflags": subprocess.CREATE_NO_WINDOW, "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if no_console else {}
+    subprocess.run(["uv", "sync", "--project", str(ROOT / "backend"), "--frozen", "--no-dev", "--no-install-project"], check=True, **setup_flags)
     if not (ROOT / "web/node_modules").is_dir():
-        subprocess.run([package_manager, "install"], cwd=ROOT / "web", check=True)
+        subprocess.run([package_manager, "install"], cwd=ROOT / "web", check=True, **setup_flags)
     STOP.unlink(missing_ok=True)
     children = []
     try:
-        child_flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+        if os.name == "nt":
+            child_flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | (subprocess.CREATE_NO_WINDOW if no_console else 0), **(setup_flags if no_console else {})}
+        else:
+            child_flags = {"start_new_session": True}
         children.append(subprocess.Popen(["uv", "run", "--project", str(ROOT / "backend"), "--no-sync", "uvicorn", "main:app", "--app-dir", str(ROOT / "backend"), "--host", "127.0.0.1", "--port", "3001"], cwd=ROOT, **child_flags))
         for _ in range(100):
             if children[0].poll() is not None:

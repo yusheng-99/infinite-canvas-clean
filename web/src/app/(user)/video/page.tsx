@@ -1,25 +1,24 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, LoaderCircle, Music2, Plus, SlidersHorizontal, Sparkles, Trash2, Upload, VideoIcon } from "lucide-react";
+import { ArrowLeft, ArrowRight, ClipboardPaste, Download, FolderPlus, LoaderCircle, Music2, Trash2, Upload } from "lucide-react";
 import { useEffect, useRef, useState, type DragEvent } from "react";
-import { App, Button, Checkbox, Drawer, Empty, Input, Modal, Tag, Typography } from "antd";
-import localforage from "localforage";
+import { App, Button, Typography } from "antd";
 import { nanoid } from "nanoid";
 import { saveAs } from "file-saver";
 
-import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
-import { ModelPicker } from "@/components/model-picker";
-import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
-import { VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoSizeLabel } from "@/components/video-settings-panel";
-import { canvasThemes } from "@/lib/canvas-theme";
+import { createLocalKvStore } from "@/lib/local-storage-client";
+import { useDraftField, usePromptDraft } from "@/stores/use-studio-draft";
+import { GenerationWorkspace } from "../generation-workspace";
+import { GenerationHistory } from "../generation-history";
+import type { InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
+import { normalizeVideoResolutionValue, normalizeVideoSizeValue } from "@/components/video-settings-panel";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { boolConfig, isSeedanceVideoConfig, normalizeSeedanceRatio, seedanceReferenceLabel, seedanceVideoReferenceError, seedanceVideoReferenceHint, SEEDANCE_REFERENCE_LIMITS } from "@/lib/seedance-video";
 import { deleteStoredMedia, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
-import { resumeBuiltinVideo, createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
+import { createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
 import { useAssetStore } from "@/stores/use-asset-store";
-import { modelOptionLabel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
-import { useThemeStore } from "@/stores/use-theme-store";
+import { useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
@@ -64,10 +63,8 @@ type GenerationLog = {
 
 type GenerationLogConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vquality" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark">;
 
-type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
-
 const LOG_STORE_KEY = "infinite-canvas:video_generation_logs";
-const logStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
+const logStore = createLocalKvStore("video_generation_logs");
 
 export default function VideoPage() {
     const { message } = App.useApp();
@@ -75,33 +72,24 @@ export default function VideoPage() {
     const dragDepthRef = useRef(0);
     const currentTaskLogRef = useRef<GenerationLog | null>(null);
     const activeLogIdsRef = useRef<Set<string>>(new Set());
-    const config = useConfigStore((state) => state.config);
     const effectiveConfig = useEffectiveConfig();
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const addAsset = useAssetStore((state) => state.addAsset);
-    const [prompt, setPrompt] = useState("");
-    const [references, setReferences] = useState<ReferenceImage[]>([]);
-    const [videoReferences, setVideoReferences] = useState<ReferenceVideo[]>([]);
-    const [audioReferences, setAudioReferences] = useState<ReferenceAudio[]>([]);
+    const { prompt, setPrompt, replacePrompt } = usePromptDraft("video");
+    const [references, setReferences] = useDraftField("videoImages");
+    const [videoReferences, setVideoReferences] = useDraftField("videoClips");
+    const [audioReferences, setAudioReferences] = useDraftField("videoAudio");
     const [results, setResults] = useState<GenerationResult[]>([]);
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const [running, setRunning] = useState(false);
-    const [logsOpen, setLogsOpen] = useState(false);
-    const [historyPinned, setHistoryPinned] = useState(true);
-    const [settingsOpen, setSettingsOpen] = useState(false);
-    const [assetPickerOpen, setAssetPickerOpen] = useState(false);
-    const [promptDialogOpen, setPromptDialogOpen] = useState(false);
     const [startedAt, setStartedAt] = useState(0);
     const [elapsedMs, setElapsedMs] = useState(0);
-    const [selectedLogIds, setSelectedLogIds] = useState<string[]>([]);
     const [previewLog, setPreviewLog] = useState<GenerationLog | null>(null);
-    const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [referenceDragTarget, setReferenceDragTarget] = useState<"image" | "video" | "audio" | null>(null);
 
-    const model = effectiveConfig.videoModel || effectiveConfig.model;
-    const canGenerate = Boolean(prompt.trim());
+    const model = effectiveConfig.videoModel;
 
     useEffect(() => {
         if (!running || !startedAt) return;
@@ -267,14 +255,13 @@ export default function VideoPage() {
 
     const insertPickedAsset = async (payload: InsertAssetPayload) => {
         if (payload.kind === "text") {
-            setPrompt(payload.content);
+            replacePrompt(payload.content);
         } else if (payload.kind === "image") {
             const stored = await uploadImage(payload.dataUrl);
             setReferences((value) => [...value, { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey }].slice(0, SEEDANCE_REFERENCE_LIMITS.images));
         } else if (payload.kind === "video") {
             setVideoReferences((value) => [...value, { id: nanoid(), name: payload.title, type: "video/mp4", url: payload.url, storageKey: payload.storageKey, width: payload.width, height: payload.height }].slice(0, SEEDANCE_REFERENCE_LIMITS.videos));
         }
-        setAssetPickerOpen(false);
     };
 
     const createSession = () => {
@@ -285,11 +272,10 @@ export default function VideoPage() {
         setResults([]);
         setElapsedMs(0);
         setStartedAt(0);
-        setSelectedLogIds([]);
         setPreviewLog(null);
     };
 
-    const deleteSelectedLogs = () => {
+    const deleteSelectedLogs = (selectedLogIds: string[]) => {
         const mediaKeys = logs
             .filter((log) => selectedLogIds.includes(log.id))
             .map((log) => log.video?.storageKey)
@@ -299,8 +285,6 @@ export default function VideoPage() {
             setPreviewLog(null);
             setResults([]);
         }
-        setSelectedLogIds([]);
-        setDeleteConfirmOpen(false);
     };
 
     const saveLog = async (log: GenerationLog, resume = true) => {
@@ -329,7 +313,6 @@ export default function VideoPage() {
         setResults((value) => (value.length ? value : [{ id: log.id, status: "pending" }]));
         const taskConfig = buildVideoConfig({ ...effectiveConfig, ...log.config }, log.task.model || log.model);
         try {
-            await resumeBuiltinVideo(log.task);
             const maxAttempts = log.task.provider === "seedance" ? 120 : 240;
             for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
                 const state = await pollVideoGenerationTask(configOverride || taskConfig, log.task);
@@ -372,7 +355,6 @@ export default function VideoPage() {
 
     const previewGenerationLog = (log: GenerationLog) => {
         setPreviewLog(log);
-        setLogsOpen(false);
         setPrompt(log.prompt);
         setReferences(log.references || []);
         setVideoReferences(log.videoReferences || []);
@@ -387,187 +369,135 @@ export default function VideoPage() {
     };
 
     return (
-        <div className="workspace-shell">
-            <main className={`grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 sm:p-4 lg:overflow-hidden ${historyPinned ? "xl:grid-cols-[minmax(360px,420px)_minmax(0,1fr)_280px]" : "lg:grid-cols-[minmax(360px,420px)_minmax(0,1fr)]"}`}>
-                <section className="contents lg:grid lg:min-h-0 lg:grid-cols-[minmax(360px,420px)_minmax(0,1fr)] lg:gap-3 lg:overflow-hidden xl:contents">
-                    <div className="workspace-panel flex flex-col overflow-hidden lg:min-h-0">
-                        <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto p-5">
-                        <div className="flex items-start justify-between gap-3">
-                            <div><p className="page-eyebrow mb-1.5">VIDEO STUDIO</p><h1 className="whitespace-nowrap text-xl font-semibold tracking-tight text-foreground sm:text-2xl">视频创作台</h1></div>
-                            <div className="flex shrink-0 gap-1.5">
-                                <Button className="xl:hidden" icon={<History className="size-4" />} onClick={() => setLogsOpen(true)}>记录</Button>
-                                <Button className="hidden xl:inline-flex" type={historyPinned ? "default" : "text"} icon={<History className="size-4" />} onClick={() => setHistoryPinned((v) => !v)}>
-                                    {historyPinned ? "收起记录" : "记录"}
-                                </Button>
-                                <div className="lg:hidden"><Button icon={<SlidersHorizontal className="size-4" />} onClick={() => setSettingsOpen(true)}>参数</Button></div>
-                            </div>
-                        </div>
-
-                        <div className="mt-5 space-y-5">
-                            <div>
-                                <div className="mb-2 flex items-center justify-between gap-3">
-                                    <span className="text-sm font-semibold text-foreground">提示词</span>
-                                    <div className="flex gap-2">
-                                        <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={() => setPromptDialogOpen(true)}>提示词广场</Button>
-                                        <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => setAssetPickerOpen(true)}>
-                                            我的素材
-                                        </Button>
-                                    </div>
-                                </div>
-                                <Input.TextArea value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={5} placeholder="描述镜头运动、主体动作、场景氛围和画面风格" />
-                            </div>
-
-                            <div className="min-w-0">
-                                <div className="mb-2 flex items-center justify-between gap-3">
-                                    <span className="text-sm font-semibold text-foreground">参考图</span>
-                                    <div className="flex gap-2">
-                                        <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={() => void addReferencesFromClipboard()}>
-                                            剪切板
-                                        </Button>
-                                        <Button size="small" icon={<Upload className="size-3.5" />} onClick={() => fileInputRef.current?.click()}>
-                                            上传
-                                        </Button>
-                                    </div>
-                                </div>
-                                <div
-                                    className={`hover-scrollbar hover-scrollbar-hint flex min-h-24 w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-lg border border-dashed p-2 pb-3 overscroll-x-contain transition-colors ${referenceDragTarget === "image" ? "border-primary bg-primary/5" : "border-border bg-secondary/35"}`}
-                                    onDragEnter={(event) => handleReferenceDragEnter(event, "image")}
-                                    onDragOver={(event) => {
-                                        event.preventDefault();
-                                        event.dataTransfer.dropEffect = "copy";
-                                    }}
-                                    onDragLeave={handleReferenceDragLeave}
-                                    onDrop={handleReferenceDrop}
-                                >
-                                    {references.map((item, index) => (
-                                        <div key={item.id} className="group relative size-20 shrink-0 overflow-hidden rounded-md border border-border">
-                                            <img src={item.dataUrl} alt={item.name} className="size-full object-cover" />
-                                            <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{seedanceReferenceLabel("image", index)}</span>
-                                            <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => setReferences((value) => moveListItem(value, index, offset))} />
-                                            <button type="button" className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => setReferences((value) => value.filter((ref) => ref.id !== item.id))} aria-label="移除参考图">
-                                                <Trash2 className="size-3.5" />
-                                            </button>
-                                        </div>
-                                    ))}
-                                    {!references.length ? <div className="flex min-w-full items-center justify-center text-xs text-muted-foreground">{referenceDragTarget === "image" ? "松开即可添加参考素材" : "暂无参考图，可拖入文件，最多 9 张"}</div> : null}
-                                </div>
-                            </div>
-
-                            <div className="min-w-0">
-                                <div className="mb-2 flex items-center justify-between gap-3">
-                                    <span className="text-base font-semibold">参考视频</span>
-                                    <Button size="small" icon={<Upload className="size-3.5" />} onClick={() => fileInputRef.current?.click()}>
+        <>
+            <GenerationWorkspace
+                kind="video"
+                onPasteImages={addReferences}
+                onInsert={insertPickedAsset}
+                onGenerate={() => void generate()}
+                running={running}
+                elapsedMs={elapsedMs}
+                history={(close) => (
+                    <GenerationHistory
+                        logs={logs}
+                        activeId={previewLog?.id}
+                        onCreate={() => { createSession(); close(); }}
+                        onDelete={deleteSelectedLogs}
+                        onPreview={(log) => { void previewGenerationLog(log); close(); }}
+                    />
+                )}
+                references={
+                    <>
+                        <div className="min-w-0">
+                            <div className="mb-2 flex items-center justify-between gap-3">
+                                <span className="text-sm font-semibold text-foreground">参考图</span>
+                                <div className="flex gap-2">
+                                    <Button size="small" type="text" icon={<ClipboardPaste className="size-3.5" />} onClick={() => void addReferencesFromClipboard()}>
+                                        剪切板
+                                    </Button>
+                                    <Button size="small" type="text" icon={<Upload className="size-3.5" />} onClick={() => fileInputRef.current?.click()}>
                                         上传
                                     </Button>
                                 </div>
-                                <div
-                                    className={`hover-scrollbar hover-scrollbar-hint flex min-h-24 w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-lg border border-dashed p-2 pb-3 overscroll-x-contain transition-colors ${referenceDragTarget === "video" ? "border-primary bg-primary/5" : "border-border bg-secondary/35"}`}
-                                    onDragEnter={(event) => handleReferenceDragEnter(event, "video")}
-                                    onDragOver={(event) => {
-                                        event.preventDefault();
-                                        event.dataTransfer.dropEffect = "copy";
-                                    }}
-                                    onDragLeave={handleReferenceDragLeave}
-                                    onDrop={handleReferenceDrop}
-                                >
-                                    {videoReferences.map((item, index) => (
-                                        <div key={item.id} className="group relative h-20 w-32 shrink-0 overflow-hidden rounded-md border border-border bg-black">
-                                            <video src={item.url} className="size-full object-cover" muted preload="metadata" />
-                                            <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{seedanceReferenceLabel("video", index)}</span>
-                                            <ReferenceOrderButtons index={index} total={videoReferences.length} onMove={(offset) => setVideoReferences((value) => moveListItem(value, index, offset))} />
-                                            <button type="button" className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => setVideoReferences((value) => value.filter((ref) => ref.id !== item.id))} aria-label="移除参考视频">
-                                                <Trash2 className="size-3.5" />
-                                            </button>
-                                        </div>
-                                    ))}
-                                    {!videoReferences.length ? <div className="flex min-w-full items-center justify-center text-xs text-muted-foreground">{referenceDragTarget === "video" ? "松开即可添加参考素材" : "暂无参考视频，可拖入文件，最多 3 个"}</div> : null}
-                                </div>
                             </div>
-
-                            <div className="min-w-0">
-                                <div className="mb-2 flex items-center justify-between gap-3">
-                                    <span className="text-base font-semibold">参考音频</span>
-                                    <Button size="small" icon={<Upload className="size-3.5" />} onClick={() => fileInputRef.current?.click()}>
-                                        上传
-                                    </Button>
-                                </div>
-                                <div
-                                    className={`hover-scrollbar hover-scrollbar-hint flex min-h-24 w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-lg border border-dashed p-2 pb-3 overscroll-x-contain transition-colors ${referenceDragTarget === "audio" ? "border-primary bg-primary/5" : "border-border bg-secondary/35"}`}
-                                    onDragEnter={(event) => handleReferenceDragEnter(event, "audio")}
-                                    onDragOver={(event) => {
-                                        event.preventDefault();
-                                        event.dataTransfer.dropEffect = "copy";
-                                    }}
-                                    onDragLeave={handleReferenceDragLeave}
-                                    onDrop={handleReferenceDrop}
-                                >
-                                    {audioReferences.map((item, index) => (
-                                        <div key={item.id} className="group relative flex h-20 w-48 shrink-0 flex-col justify-center gap-2 rounded-md border border-border bg-card px-2">
-                                            <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                                                <Music2 className="size-4 shrink-0" />
-                                                <span className="shrink-0 rounded bg-secondary px-1 text-[10px] font-medium text-foreground">{seedanceReferenceLabel("audio", index)}</span>
-                                                <span className="truncate">{item.name}</span>
-                                            </div>
-                                            <audio src={item.url} controls className="h-8 w-full" preload="metadata" />
-                                            <ReferenceOrderButtons index={index} total={audioReferences.length} onMove={(offset) => setAudioReferences((value) => moveListItem(value, index, offset))} />
-                                            <button type="button" className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => setAudioReferences((value) => value.filter((ref) => ref.id !== item.id))} aria-label="移除参考音频">
-                                                <Trash2 className="size-3.5" />
-                                            </button>
-                                        </div>
-                                    ))}
-                                    {!audioReferences.length ? <div className="flex min-w-full items-center justify-center text-center text-xs text-muted-foreground">{referenceDragTarget === "audio" ? "松开即可添加参考素材" : "暂无参考音频，可拖入文件，最多 3 个，mp3/wav，单个 15MB 内"}</div> : null}
-                                </div>
+                            <div
+                                className={`hover-scrollbar hover-scrollbar-hint flex min-h-20 w-full min-w-0 max-w-full gap-2 overflow-x-auto overflow-y-hidden rounded-xl border border-dashed p-2 overscroll-x-contain transition-colors ${referenceDragTarget === "image" ? "border-primary bg-primary/5" : "border-border bg-background/65"}`}
+                                onDragEnter={(event) => handleReferenceDragEnter(event, "image")}
+                                onDragOver={(event) => {
+                                    event.preventDefault();
+                                    event.dataTransfer.dropEffect = "copy";
+                                }}
+                                onDragLeave={handleReferenceDragLeave}
+                                onDrop={handleReferenceDrop}
+                            >
+                                {references.map((item, index) => (
+                                    <div key={item.id} className="group relative size-20 shrink-0 overflow-hidden rounded-md border border-border">
+                                        <img src={item.dataUrl} alt={item.name} className="size-full object-cover" />
+                                        <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{seedanceReferenceLabel("image", index)}</span>
+                                        <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => setReferences((value) => moveListItem(value, index, offset))} />
+                                        <button type="button" className="absolute right-1 top-1 flex size-6 items-center justify-center rounded bg-black/60 text-white focus-visible:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0" onClick={() => setReferences((value) => value.filter((ref) => ref.id !== item.id))} aria-label="移除参考图">
+                                            <Trash2 className="size-3.5" />
+                                        </button>
+                                    </div>
+                                ))}
+                                {!references.length ? <button type="button" className="min-w-full rounded-lg text-xs text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground" onClick={() => fileInputRef.current?.click()}>{referenceDragTarget === "image" ? "松开即可添加参考素材" : "点击或拖入参考图，最多 9 张"}</button> : null}
                             </div>
+                        </div>
 
-                            <div className="flex items-center justify-between rounded-lg border border-border bg-secondary/45 px-3 py-2 text-sm sm:hidden">
-                                <span className="truncate text-muted-foreground">
-                                    {modelOptionLabel(effectiveConfig, model)} · {normalizeResolution(effectiveConfig.vquality)}p · {videoSizeLabel(effectiveConfig.size)} · {normalizeVideoSeconds(effectiveConfig.videoSeconds)}s
-                                </span>
-                                <Button size="small" type="text" icon={<SlidersHorizontal className="size-4" />} onClick={() => setSettingsOpen(true)}>
-                                    调整
+                        <div className="min-w-0">
+                            <div className="mb-2 flex items-center justify-between gap-3">
+                                <span className="text-sm font-semibold">参考视频</span>
+                                <Button size="small" type="text" icon={<Upload className="size-3.5" />} onClick={() => fileInputRef.current?.click()}>
+                                    上传
                                 </Button>
                             </div>
-
-                            <div className="hidden gap-4 sm:grid sm:grid-cols-2">
-                                <GenerationSettings config={effectiveConfig} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
+                            <div
+                                className={`hover-scrollbar hover-scrollbar-hint flex min-h-20 w-full min-w-0 max-w-full gap-2 overflow-x-auto overflow-y-hidden rounded-xl border border-dashed p-2 overscroll-x-contain transition-colors ${referenceDragTarget === "video" ? "border-primary bg-primary/5" : "border-border bg-background/65"}`}
+                                onDragEnter={(event) => handleReferenceDragEnter(event, "video")}
+                                onDragOver={(event) => {
+                                    event.preventDefault();
+                                    event.dataTransfer.dropEffect = "copy";
+                                }}
+                                onDragLeave={handleReferenceDragLeave}
+                                onDrop={handleReferenceDrop}
+                            >
+                                {videoReferences.map((item, index) => (
+                                    <div key={item.id} className="group relative h-20 w-32 shrink-0 overflow-hidden rounded-md border border-border bg-black">
+                                        <video src={item.url} className="size-full object-cover" muted preload="metadata" />
+                                        <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{seedanceReferenceLabel("video", index)}</span>
+                                        <ReferenceOrderButtons index={index} total={videoReferences.length} onMove={(offset) => setVideoReferences((value) => moveListItem(value, index, offset))} />
+                                        <button type="button" className="absolute right-1 top-1 flex size-6 items-center justify-center rounded bg-black/60 text-white focus-visible:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0" onClick={() => setVideoReferences((value) => value.filter((ref) => ref.id !== item.id))} aria-label="移除参考视频">
+                                            <Trash2 className="size-3.5" />
+                                        </button>
+                                    </div>
+                                ))}
+                                {!videoReferences.length ? <button type="button" className="min-w-full rounded-lg text-xs text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground" onClick={() => fileInputRef.current?.click()}>{referenceDragTarget === "video" ? "松开即可添加参考素材" : "点击或拖入参考视频，最多 3 个"}</button> : null}
                             </div>
                         </div>
 
+                        <div className="min-w-0">
+                            <div className="mb-2 flex items-center justify-between gap-3">
+                                <span className="text-sm font-semibold">参考音频</span>
+                                <Button size="small" type="text" icon={<Upload className="size-3.5" />} onClick={() => fileInputRef.current?.click()}>
+                                    上传
+                                </Button>
+                            </div>
+                            <div
+                                className={`hover-scrollbar hover-scrollbar-hint flex min-h-20 w-full min-w-0 max-w-full gap-2 overflow-x-auto overflow-y-hidden rounded-xl border border-dashed p-2 overscroll-x-contain transition-colors ${referenceDragTarget === "audio" ? "border-primary bg-primary/5" : "border-border bg-background/65"}`}
+                                onDragEnter={(event) => handleReferenceDragEnter(event, "audio")}
+                                onDragOver={(event) => {
+                                    event.preventDefault();
+                                    event.dataTransfer.dropEffect = "copy";
+                                }}
+                                onDragLeave={handleReferenceDragLeave}
+                                onDrop={handleReferenceDrop}
+                            >
+                                {audioReferences.map((item, index) => (
+                                    <div key={item.id} className="group relative flex h-20 w-48 shrink-0 flex-col justify-center gap-2 rounded-md border border-border bg-card px-2">
+                                        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                                            <Music2 className="size-4 shrink-0" />
+                                            <span className="shrink-0 rounded bg-secondary px-1 text-[10px] font-medium text-foreground">{seedanceReferenceLabel("audio", index)}</span>
+                                            <span className="truncate">{item.name}</span>
+                                        </div>
+                                        <audio src={item.url} controls className="h-8 w-full" preload="metadata" />
+                                        <ReferenceOrderButtons index={index} total={audioReferences.length} onMove={(offset) => setAudioReferences((value) => moveListItem(value, index, offset))} />
+                                        <button type="button" className="absolute right-1 top-1 flex size-6 items-center justify-center rounded bg-black/60 text-white focus-visible:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0" onClick={() => setAudioReferences((value) => value.filter((ref) => ref.id !== item.id))} aria-label="移除参考音频">
+                                            <Trash2 className="size-3.5" />
+                                        </button>
+                                    </div>
+                                ))}
+                                {!audioReferences.length ? <button type="button" className="min-w-full rounded-lg text-xs text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground" onClick={() => fileInputRef.current?.click()}>{referenceDragTarget === "audio" ? "松开即可添加参考素材" : "点击或拖入音频，最多 3 个 MP3 / WAV，每个不超过 15 MB"}</button> : null}
+                            </div>
                         </div>
-                        <div className="shrink-0 border-t border-border bg-card p-3.5">
-                            <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} loading={running} disabled={!canGenerate || running} onClick={() => void generate()}>
-                                开始生成
-                            </Button>
-                        </div>
+                    </>
+                }
+            >
+                {results.length ? (
+                    <div className="grid gap-4">
+                        {results.map((result) => (result.status === "success" && result.video ? <ResultVideoCard key={result.id} video={result.video} onDownload={downloadVideo} onSaveAsset={saveResultToAssets} /> : result.status === "failed" ? <FailedVideoCard key={result.id} error={result.error || "生成失败"} onRetry={retryResult} /> : <PendingVideoCard key={result.id} />))}
                     </div>
-
-                    <div className="workspace-panel thin-scrollbar flex flex-col p-5 lg:min-h-0 lg:overflow-y-auto">
-                        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-3">
-                            <div className="flex items-center gap-2.5">
-                                <h2 className="text-base font-semibold text-foreground">生成结果</h2>
-                                <span className="rounded bg-secondary px-2 py-0.5 font-mono text-[11px] text-muted-foreground">{modelOptionLabel(effectiveConfig, model)}</span>
-                            </div>
-                            {running ? <Tag color="processing" className="m-0 font-mono tabular-nums">生成中 {formatDuration(elapsedMs)}</Tag> : null}
-                        </div>
-                        {results.length ? (
-                            <div className="grid gap-4">
-                                {results.map((result) => (result.status === "success" && result.video ? <ResultVideoCard key={result.id} video={result.video} onDownload={downloadVideo} onSaveAsset={saveResultToAssets} /> : result.status === "failed" ? <FailedVideoCard key={result.id} error={result.error || "生成失败"} onRetry={retryResult} /> : <PendingVideoCard key={result.id} />))}
-                            </div>
-                        ) : (
-                            <div className="flex min-h-[320px] flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-secondary/35 text-center">
-                                <VideoIcon className="mb-3 size-10 text-muted-foreground/60" />
-                                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有生成视频" />
-                            </div>
-                        )}
-                    </div>
-                </section>
-
-                {historyPinned ? (
-                    <aside className="workspace-panel thin-scrollbar hidden min-h-0 overflow-y-auto p-4 xl:block">
-                        <LogPanel logs={logs} selectedLogIds={selectedLogIds} activeLogId={previewLog?.id} onSelectedLogIdsChange={setSelectedLogIds} onCreateSession={createSession} onDeleteSelected={() => setDeleteConfirmOpen(true)} onPreviewLog={previewGenerationLog} />
-                    </aside>
                 ) : null}
-            </main>
+            </GenerationWorkspace>
             <input
                 ref={fileInputRef}
                 type="file"
@@ -579,35 +509,6 @@ export default function VideoPage() {
                     event.target.value = "";
                 }}
             />
-            <Drawer title="生成记录" placement="bottom" size="large" open={logsOpen} onClose={() => setLogsOpen(false)}>
-                <LogPanel logs={logs} selectedLogIds={selectedLogIds} activeLogId={previewLog?.id} onSelectedLogIdsChange={setSelectedLogIds} onCreateSession={createSession} onDeleteSelected={() => setDeleteConfirmOpen(true)} onPreviewLog={previewGenerationLog} />
-            </Drawer>
-            <Drawer title="参数" placement="bottom" size="82vh" open={settingsOpen} onClose={() => setSettingsOpen(false)}>
-                <div className="grid grid-cols-2 gap-3 pb-4">
-                    <GenerationSettings config={effectiveConfig} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
-                </div>
-            </Drawer>
-            <AssetPickerModal open={assetPickerOpen} defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
-            <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
-            <Modal title="删除生成记录" open={deleteConfirmOpen} onCancel={() => setDeleteConfirmOpen(false)} onOk={deleteSelectedLogs} okText="删除" okButtonProps={{ danger: true }} cancelText="取消">
-                确定删除选中的 {selectedLogIds.length} 条生成记录吗？
-            </Modal>
-        </div>
-    );
-}
-
-function GenerationSettings({ config, model, updateConfig, openConfigDialog }: { config: AiConfig; model: string; updateConfig: UpdateAiConfig; openConfigDialog: (shouldPromptContinue?: boolean) => void }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
-
-    return (
-        <>
-            <label className="col-span-2 block min-w-0 sm:col-span-1">
-                <span className="mb-1.5 block text-sm font-semibold sm:mb-2 sm:text-base">模型</span>
-                <ModelPicker config={config} value={model} onChange={(value) => updateConfig("videoModel", value)} capability="video" fullWidth onMissingConfig={() => openConfigDialog(false)} />
-            </label>
-            <div className="col-span-2">
-                <VideoSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="space-y-4" />
-            </div>
         </>
     );
 }
@@ -663,79 +564,6 @@ function FailedVideoCard({ error, onRetry }: { error: string; onRetry: () => voi
                 </Button>
             </div>
         </div>
-    );
-}
-
-function LogPanel({
-    logs,
-    selectedLogIds,
-    activeLogId,
-    onSelectedLogIdsChange,
-    onCreateSession,
-    onDeleteSelected,
-    onPreviewLog,
-}: {
-    logs: GenerationLog[];
-    selectedLogIds: string[];
-    activeLogId?: string;
-    onSelectedLogIdsChange: (ids: string[]) => void;
-    onCreateSession: () => void;
-    onDeleteSelected: () => void;
-    onPreviewLog: (log: GenerationLog) => void;
-}) {
-    const allSelected = Boolean(logs.length) && selectedLogIds.length === logs.length;
-    const toggleAll = () => onSelectedLogIdsChange(allSelected ? [] : logs.map((log) => log.id));
-
-    return (
-        <>
-            <div className="mb-3 flex items-center justify-between gap-3">
-                <h2 className="text-base font-semibold">生成记录</h2>
-                <Tag className="m-0">{logs.length}</Tag>
-            </div>
-            <div className="mb-4 flex flex-wrap gap-2">
-                <Button size="small" icon={<Plus className="size-3.5" />} onClick={onCreateSession}>
-                    新建
-                </Button>
-                <Button size="small" icon={<CheckSquare className="size-3.5" />} disabled={!logs.length} onClick={toggleAll}>
-                    {allSelected ? "取消" : "全选"}
-                </Button>
-                <Button size="small" danger icon={<Trash2 className="size-3.5" />} disabled={!selectedLogIds.length} onClick={onDeleteSelected}>
-                    删除
-                </Button>
-            </div>
-            <div className="content-fade-in space-y-3">
-                {logs.map((log) => (
-                    <LogCard key={log.id} log={log} selected={selectedLogIds.includes(log.id)} active={activeLogId === log.id} onSelectedChange={(checked) => onSelectedLogIdsChange(checked ? [...selectedLogIds, log.id] : selectedLogIds.filter((id) => id !== log.id))} onClick={() => onPreviewLog(log)} />
-                ))}
-                {!logs.length ? <div className="flex min-h-48 items-center justify-center rounded-xl border border-dashed border-border bg-secondary/25 text-center text-xs text-muted-foreground">暂无生成记录</div> : null}
-            </div>
-        </>
-    );
-}
-
-function LogCard({ log, selected, active, onSelectedChange, onClick }: { log: GenerationLog; selected: boolean; active: boolean; onSelectedChange: (checked: boolean) => void; onClick: () => void }) {
-    return (
-        <button type="button" className={`block w-full rounded-lg border p-2.5 text-left transition ${active ? "border-primary bg-accent/70" : "border-border bg-background/60 hover:bg-secondary/70"}`} onClick={onClick}>
-            <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2">
-                <Checkbox className="mt-0.5" checked={selected} onClick={(event) => event.stopPropagation()} onChange={(event) => onSelectedChange(event.target.checked)} />
-                <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold leading-5">{log.title}</div>
-                    <div className="mt-2 flex flex-wrap gap-1">
-                        <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.size}</Tag>
-                        <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.resolution}p</Tag>
-                        <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.seconds}s</Tag>
-                    </div>
-                </div>
-                <div className="grid justify-items-end gap-2">
-                    <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none" color={log.status === "成功" ? "blue" : log.status === "生成中" ? "processing" : "red"}>
-                        {log.status}
-                    </Tag>
-                    <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none" color="green">
-                        {formatDuration(log.durationMs)}
-                    </Tag>
-                </div>
-            </div>
-        </button>
     );
 }
 

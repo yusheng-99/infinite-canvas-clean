@@ -1,35 +1,12 @@
 ---
 title: 内置接口响应
-description: 画布内部接口及 Sherlock 状态字段
+description: GPT 和 Codex 内置接口及历史结果读取
 ---
 
 # 内置接口响应
 
 内置接口统一位于 `/api/internal/`，沿用本机来源检查。成功响应使用各接口的数据对象；错误响应使用 HTTP 状态码及 `error.message`，必要时附带 `error.code`，不返回账号凭据。
 
-`GET /api/internal/status` 的 `firefly_sherlock` 描述后台 Sherlock 会话：
+`GET /api/internal/status` 返回本地服务版本、数据路径和存储后端状态。`GET /api/internal/models` 列出内置 GPT 与 Codex 的文本和图片模型及可用账号数量。
 
-| 字段 | 含义 |
-| --- | --- |
-| `configured` | 是否找到 fingerprint-chromium 可执行文件 |
-| `ready` | 当前会话未过期、未被提交接口拒绝且代理配置未变；不代表已通过 Adobe 的实际生成提交 |
-| `refreshing` | 是否正在启动有头浏览器获取会话 |
-| `expires_in_seconds` | 当前会话的预计剩余有效秒数 |
-| `refresh_interval_seconds` | 定时刷新间隔，默认 300 秒 |
-| `token_fingerprint` | 脱敏会话摘要，不是完整 token |
-| `last_error` | 最近一次获取会话的错误 |
-| `proxy_configured` | 当前 Sherlock 浏览器是否配置代理 |
-| `proxy_fingerprint` | 当前代理配置的脱敏摘要，可与 Adobe 请求日志比较，不是出口 IP |
-| `browser_environment` | 最近一次获取会话时的 UA、屏幕、视口、WebGL、自动化标记及代理摘要 |
-
-Sherlock 浏览器与 Adobe 请求共用代理解析：优先 `FP_CHROME_PROXY`，其次沿用后端代理配置，未配置时显式直连，不继承系统代理。账号专属代理仍用于对应账号的请求。代理地址及认证信息不通过此状态接口返回。Adobe 单账号图片并发与其他内置渠道统一读取运行设置中的 `image_account_concurrency`，保存后对后续调度生效，无需重启；调低并发不会中断在途任务。
-
-`GET /api/internal/accounts/firefly-rotation-status` 同样包含 `sherlock` 状态，`max_concurrency` 返回当前 `image_account_concurrency`，供辅助脚本同步显示。`refresh_mode` 为 `server_sherlock`，`threshold` 为 `0`，表示不再根据 ARP 使用次数暂停账号。`credentials_expired` 表示 OAuth 登录 Token 已失效；`proactive_refresh_enabled`、`rotation_needed`、`ready_to_refresh`、`sync_ready` 均为 `false`，不向脚本下发生图续期指令。
-
-`POST /api/internal/accounts/firefly-context` 使用 Credential Helper 5.33 或更新版本同步当前网页登录 Token，不要求 ARP 或官网生图证明。后端先用 Adobe 只读资料接口确认 Token 有效，再更新账号并清除失效标记；指定 `allow_account_create: true` 时可创建当前登录账号。无效 Token 返回 401，验证网络暂不可用返回 503，旧版脚本返回 426；不会把验证失败的凭据直接标为正常。
-
-`POST /api/internal/firefly/sherlock/refresh` 手动获取新会话，并返回同样的脱敏状态对象；该接口沿用画布内部来源检查，不接受 Adobe 页面或扩展跨来源调用。
-
-提交阶段明确收到 `408 + timeout_error` 时，后端刷新 Sherlock 会话，并在同账号上最多尝试三次（含首次）。耗尽后的图片任务返回 `firefly_sherlock_rejected`；它是已确认的失败，不作为提交结果未知的任务续查。已经取得上游任务编号的任务继续查询原编号。
-
-Adobe 请求收到 429 时，按 `Retry-After` 暂停同账号的新生成和参考图上传。支持等待秒数、HTTP 日期和 ISO 时间；未提供有效时间时默认等待 60 秒，不把上游指定的长等待截断为一小时。任务保持等待，冷却结束后继续，不向前端返回生成失败来触发重复创建；账号列表的 `image_cooldown_seconds` 为剩余等待秒数。冷却截止时间沿用账号的 `image_cooldown_until` 持久化，刷新凭据保留。已提交任务继续查询原编号；查询遇到 429 时也等待上游指定时间，这段等待不计入查询超时。
+`POST /api/internal/images/generations` 和 `POST /api/internal/images/edits` 返回任务编号，使用 `GET /api/internal/tasks?ids=...` 查询状态及结果。旧 Adobe 任务不再生成或续查；已有结果仍可读取，未完成的旧任务返回 `builtin_source_removed`。`GET /api/internal/videos/{filename}` 仅用于读取已保存的历史视频，新的生成请使用外部视频渠道。

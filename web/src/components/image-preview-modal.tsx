@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState, type WheelEvent as ReactWheelEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { createPortal } from "react-dom";
+import { ChevronLeft, ChevronRight, Minus, Plus, X } from "lucide-react";
 
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 6;
@@ -32,11 +33,9 @@ export function ImagePreviewModal({
     const [drag, setDrag] = useState<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null);
 
     useEffect(() => {
-        if (!open) {
-            setScale(1);
-            setOffset({ x: 0, y: 0 });
-            setDrag(null);
-        }
+        setScale(1);
+        setOffset({ x: 0, y: 0 });
+        setDrag(null);
     }, [open, src]);
 
     useEffect(() => {
@@ -96,7 +95,12 @@ export function ImagePreviewModal({
 
     if (!open || !src) return null;
 
-    return (
+    const zoom = (next: number) => {
+        setScale(clamp(next));
+        setOffset({ x: 0, y: 0 });
+    };
+
+    return createPortal(
         <div
             className="fixed inset-0 z-[1000] flex touch-none select-none items-center justify-center overflow-hidden"
             data-canvas-no-zoom
@@ -111,27 +115,27 @@ export function ImagePreviewModal({
             onDoubleClick={onClose}
             style={{
                 cursor: scale > 1 ? (drag ? "grabbing" : "grab") : "zoom-in",
-                background:
-                    "radial-gradient(circle at 30% 20%, rgba(255,255,255,0.08), transparent 34%), radial-gradient(circle at 78% 72%, rgba(118,153,215,0.08), transparent 38%), #0c0e12",
+                background: "#090a10",
             }}
         >
             <img src={src} alt={title || "图片"} draggable={false} className="relative max-h-[92dvh] max-w-[94dvw] object-contain" style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }} />
-            <div className="pointer-events-none absolute left-5 top-5 flex items-center gap-2 rounded-full border border-white/25 bg-white/15 px-3 py-1.5 text-xs font-medium text-white shadow-[0_8px_30px_rgba(0,0,0,0.18)] backdrop-blur-2xl">
-                {Math.round(scale * 100)}%{counter ? ` · ${counter}` : ""}
+            <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-3 bg-linear-to-b from-black/70 to-transparent px-4 pb-8 pt-4 text-sm text-white sm:px-6">
+                <span className="min-w-0 flex-1 truncate">{title}</span>
+                {counter && <span className="font-mono text-xs text-white/80">{counter}</span>}
+                <button
+                    type="button"
+                    className="pointer-events-auto grid size-9 place-items-center rounded-full bg-white/10 transition hover:bg-white/20"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={onClose}
+                    aria-label="关闭图片预览"
+                >
+                    <X className="size-5" />
+                </button>
             </div>
-            <button
-                type="button"
-                className="absolute right-5 top-5 z-10 grid size-9 place-items-center rounded-full border border-white/25 bg-white/15 text-lg leading-none text-white shadow-[0_8px_30px_rgba(0,0,0,0.18)] backdrop-blur-2xl transition hover:bg-white/25"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => { e.stopPropagation(); onClose(); }}
-                aria-label="关闭图片预览"
-            >
-                ×
-            </button>
             {onPrev ? (
                 <button
                     type="button"
-                    className="absolute left-4 top-1/2 z-10 inline-flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-white/12 text-white shadow-[0_8px_30px_rgba(0,0,0,0.18)] backdrop-blur-2xl transition hover:bg-white/20"
+                    className="absolute left-4 top-1/2 z-10 inline-flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur transition hover:bg-black/75"
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => { e.stopPropagation(); onPrev(); }}
                     aria-label="上一张"
@@ -142,7 +146,7 @@ export function ImagePreviewModal({
             {onNext ? (
                 <button
                     type="button"
-                    className="absolute right-4 top-1/2 z-10 inline-flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-white/12 text-white shadow-[0_8px_30px_rgba(0,0,0,0.18)] backdrop-blur-2xl transition hover:bg-white/20"
+                    className="absolute right-4 top-1/2 z-10 inline-flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur transition hover:bg-black/75"
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => { e.stopPropagation(); onNext(); }}
                     aria-label="下一张"
@@ -150,7 +154,16 @@ export function ImagePreviewModal({
                     <ChevronRight className="size-5" />
                 </button>
             ) : null}
-            <div className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 rounded-full border border-white/20 bg-white/12 px-4 py-2 text-xs font-medium text-white/90 shadow-[0_8px_30px_rgba(0,0,0,0.18)] backdrop-blur-2xl">滚轮缩放 · 双击关闭</div>
-        </div>
+            <div
+                className="absolute bottom-5 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/15 bg-black/60 p-1 text-sm text-white backdrop-blur-md"
+                onPointerDown={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => event.stopPropagation()}
+            >
+                <button type="button" aria-label="缩小" className="grid size-9 place-items-center rounded-full hover:bg-white/15" onClick={() => zoom(scale / 1.25)}><Minus className="size-4" /></button>
+                <button type="button" title="重置缩放" className="w-16 font-mono text-xs" onClick={() => zoom(1)}>{Math.round(scale * 100)}%</button>
+                <button type="button" aria-label="放大" className="grid size-9 place-items-center rounded-full hover:bg-white/15" onClick={() => zoom(scale * 1.25)}><Plus className="size-4" /></button>
+            </div>
+        </div>,
+        document.body,
     );
 }

@@ -1,19 +1,20 @@
-import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
-import { useRef, useState } from "react";
-import { Button, Popover, Segmented, Switch } from "antd";
-import { CircleDot, FolderOpen, FolderPlus, Grid2x2, Group, Hand, Image as ImageIcon, Music2, Palette, Redo2, Settings2, Square, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
+import type { ReactNode } from "react";
+import { Button, Dropdown, Popover, Segmented, Switch, Tooltip } from "antd";
+import { CircleDot, FolderOpen, FolderPlus, Grid2x2, Group, Hand, Image as ImageIcon, MousePointer2, Music2, Palette, Plus, Redo2, Sparkles, Square, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
 
-import { canvasThemes, type CanvasBackgroundMode, type CanvasTheme } from "@/lib/canvas-theme";
+import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
 import type { CanvasLayoutAction } from "../utils/canvas-layout";
 
 export function CanvasToolbar({
     selectedCount,
+    nodeCount,
+    interactionMode,
     canUndo,
     canRedo,
     backgroundMode,
     showImageInfo,
+    onInteractionModeChange,
     onAddImage,
     onAddVideo,
     onAddAudio,
@@ -34,11 +35,13 @@ export function CanvasToolbar({
     onOpenMyAssets,
 }: {
     selectedCount: number;
-    nodeCount?: number;
+    nodeCount: number;
+    interactionMode: "select" | "pan";
     canUndo: boolean;
     canRedo: boolean;
     backgroundMode: CanvasBackgroundMode;
     showImageInfo: boolean;
+    onInteractionModeChange: (mode: "select" | "pan") => void;
     onAddImage: () => void;
     onAddVideo: () => void;
     onAddAudio: () => void;
@@ -53,35 +56,24 @@ export function CanvasToolbar({
     onAutoLayout: (scope: "selected" | "all") => void;
     onAlign: (action: CanvasLayoutAction) => void;
     onDelete: () => void;
-    onClear?: () => void;
     onDeselect: () => void;
     onBackgroundModeChange: (mode: CanvasBackgroundMode) => void;
     onShowImageInfoChange: (show: boolean) => void;
     onOpenMyAssets: () => void;
 }) {
-    const wrapRef = useRef<HTMLDivElement>(null);
-    const colorTheme = useThemeStore((state) => state.theme);
-    const theme = canvasThemes[colorTheme];
-    const [hovered, setHovered] = useState<string | null>(null);
-    const [tipX, setTipX] = useState(0);
-
-    const dockStyle = {
-        background: theme.toolbar.panel,
-        borderColor: theme.toolbar.border,
-        color: theme.toolbar.item,
-        boxShadow: colorTheme === "dark" ? "0 12px 32px rgba(0,0,0,.38)" : "0 8px 24px rgba(15,23,42,.09)",
-    };
-    const hoverStyle = { background: theme.toolbar.itemHover, color: theme.toolbar.activeText };
-    const activeStyle = { background: theme.toolbar.activeBg, color: theme.toolbar.activeText };
-    const tip = hovered ? toolLabel(hovered) : "";
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const createTools = [
+        { key: "text", label: "文本", icon: <Type className="size-4" />, onClick: onAddText },
+        { key: "image", label: "图片", icon: <ImageIcon className="size-4" />, onClick: onAddImage },
+        { key: "video", label: "视频", icon: <Video className="size-4" />, onClick: onAddVideo },
+        { key: "audio", label: "音频", icon: <Music2 className="size-4" />, onClick: onAddAudio },
+        { key: "config", label: "生成配置", icon: <Sparkles className="size-4" />, onClick: onAddConfig },
+        { key: "group", label: "组", icon: <Group className="size-4" />, onClick: onAddGroup },
+    ];
 
     const appearanceContent = (
         <div className="flex flex-col gap-3 p-1 min-w-[200px]">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>主题色彩</span>
-                <AnimatedThemeToggler />
-            </div>
-            <div className="flex flex-col gap-1.5 border-t border-border/40 pt-2">
+            <div className="flex flex-col gap-1.5">
                 <span className="text-xs text-muted-foreground">背景纹理</span>
                 <Segmented
                     size="small"
@@ -105,7 +97,7 @@ export function CanvasToolbar({
         <div className="flex flex-col gap-2 p-1 min-w-[180px]">
             <span className="text-xs text-muted-foreground">自动整理</span>
             <div className="flex gap-2">
-                <Button size="small" className="flex-1 text-xs" onClick={() => onAutoLayout("all")}>
+                <Button size="small" className="flex-1 text-xs" disabled={!nodeCount} onClick={() => onAutoLayout("all")}>
                     全部节点
                 </Button>
                 {selectedCount > 1 ? (
@@ -131,169 +123,63 @@ export function CanvasToolbar({
     );
 
     return (
-        <div className="pointer-events-none absolute bottom-5 left-1/2 z-50 flex max-w-[calc(100%-32px)] -translate-x-1/2 justify-center">
-            {tip ? <DockTip label={tip} x={tipX} theme={theme} /> : null}
-            <div ref={wrapRef} className="thin-scrollbar pointer-events-auto flex h-11 max-w-full items-center gap-1 overflow-x-auto rounded-2xl border px-2 backdrop-blur-md transition-all [&>*]:shrink-0" style={dockStyle}>
-                <ToolbarButton id="tool-hand" label="选择模式" active={!selectedCount} hovered={hovered} activeStyle={activeStyle} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onDeselect}>
+        <div className="@container flex w-full min-w-0 justify-center">
+            <div
+                data-canvas-no-zoom
+                className="thin-scrollbar pointer-events-auto flex max-w-full items-center gap-0.5 overflow-x-auto rounded-2xl border p-1.5 shadow-[var(--shadow)] backdrop-blur-lg [&>*]:shrink-0"
+                style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
+            >
+                <Tool label="框选 / 选择 (V)" active={interactionMode === "select"} onClick={() => interactionMode === "select" ? onDeselect() : onInteractionModeChange("select")}>
+                    <MousePointer2 className="size-4" />
+                </Tool>
+                <Tool label="抓手平移 (H / 空格)" active={interactionMode === "pan"} onClick={() => onInteractionModeChange(interactionMode === "pan" ? "select" : "pan")}>
                     <Hand className="size-4" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-undo" label="撤销" disabled={!canUndo} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onUndo}>
-                    <Undo2 className="size-4" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-redo" label="重做" disabled={!canRedo} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onRedo}>
-                    <Redo2 className="size-4" />
-                </ToolbarButton>
-                <Divider theme={theme} />
-                <ToolbarButton id="tool-text" label="文本" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddText}>
-                    <Type className="size-4" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-image" label="图片" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddImage}>
-                    <ImageIcon className="size-4" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-video" label="视频" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddVideo}>
-                    <Video className="size-4" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-audio" label="音频" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddAudio}>
-                    <Music2 className="size-4" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-config" label="生成配置" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddConfig}>
-                    <Settings2 className="size-4" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-group" label="组" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddGroup}>
-                    <Group className="size-4" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-upload" label="上传素材" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onUpload}>
-                    <Upload className="size-4" />
-                </ToolbarButton>
-                <Divider theme={theme} />
-                <ToolbarButton id="tool-assets" label="我的素材" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onOpenMyAssets}>
-                    <FolderOpen className="size-4" />
-                </ToolbarButton>
-
-                <Popover content={appearanceContent} trigger="click" placement="top">
-                    <div className="inline-flex">
-                        <ToolbarButton id="tool-style" label="外观设置" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={() => {}}>
-                            <Palette className="size-4" />
-                        </ToolbarButton>
-                    </div>
-                </Popover>
-
+                </Tool>
+                <Tool label="撤销" disabled={!canUndo} onClick={onUndo}><Undo2 className="size-4" /></Tool>
+                <Tool label="重做" disabled={!canRedo} onClick={onRedo}><Redo2 className="size-4" /></Tool>
+                <span className="mx-1 h-5 w-px bg-border" />
+                <div className="hidden items-center gap-0.5 @min-[710px]:flex">
+                    {createTools.map((tool) => (
+                        <Tool key={tool.key} label={`添加${tool.label}`} onClick={tool.onClick}>{tool.icon}</Tool>
+                    ))}
+                </div>
+                <Dropdown trigger={["click"]} placement="top" menu={{ items: createTools }}>
+                    <button type="button" aria-label="添加节点" className="icon-button bg-primary text-primary-foreground hover:bg-primary/85 hover:text-primary-foreground @min-[710px]:hidden">
+                        <Plus className="size-5" />
+                    </button>
+                </Dropdown>
+                <Tool label="上传本地素材" onClick={onUpload}><Upload className="size-4" /></Tool>
+                <Tool label="我的素材" onClick={onOpenMyAssets}><FolderOpen className="size-4" /></Tool>
+                <span className="mx-1 h-5 w-px bg-border" />
                 <Popover content={layoutContent} trigger="click" placement="top">
-                    <div className="inline-flex">
-                        <ToolbarButton id="tool-layout" label="整理布局" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={() => {}}>
-                            <Grid2x2 className="size-4" />
-                        </ToolbarButton>
-                    </div>
+                    <button type="button" className="icon-button text-current" title="整理布局" aria-label="整理布局"><Grid2x2 className="size-4" /></button>
                 </Popover>
-
-                <Divider theme={theme} />
-                {selectedCount > 1 ? <ToolbarButton id="tool-group-selection" label="选中节点打组" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onGroupSelection}><Group className="size-4" /></ToolbarButton> : null}
-                <ToolbarButton id="tool-save-group" label="存为节点组" disabled={!selectedCount} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onSaveNodeGroup}>
-                    <FolderPlus className="size-4" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-delete" label={selectedCount ? `删除 (${selectedCount})` : "删除"} disabled={!selectedCount} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onDelete}>
-                    <Trash2 className={`size-4 ${selectedCount ? "text-destructive" : ""}`} />
-                </ToolbarButton>
+                <Popover content={appearanceContent} trigger="click" placement="top">
+                    <button type="button" className="icon-button text-current" title="画布外观" aria-label="画布外观"><Palette className="size-4" /></button>
+                </Popover>
+                {selectedCount > 1 && <Tool label="选中节点打组" onClick={onGroupSelection}><Group className="size-4" /></Tool>}
+                <Tool label="存为节点组" disabled={!selectedCount} onClick={onSaveNodeGroup}><FolderPlus className="size-4" /></Tool>
+                <Tool label={selectedCount ? `删除 ${selectedCount} 个节点` : "删除选中"} disabled={!selectedCount} onClick={onDelete}>
+                    <Trash2 className={selectedCount ? "size-4 text-destructive" : "size-4"} />
+                </Tool>
             </div>
         </div>
     );
 }
 
-function Divider({ theme }: { theme: CanvasTheme }) {
-    return <div className="h-4 w-[1px] shrink-0 my-auto opacity-40" style={{ background: theme.toolbar.border }} />;
-}
-
-function ToolbarButton({
-    id,
-    label,
-    active,
-    disabled,
-    hovered,
-    activeStyle,
-    hoverStyle,
-    wrapRef,
-    onTipX,
-    onHover,
-    onClick,
-    children,
-}: {
-    id: string;
-    label: string;
-    active?: boolean;
-    disabled?: boolean;
-    hovered: string | null;
-    activeStyle?: CSSProperties;
-    hoverStyle?: CSSProperties;
-    wrapRef: RefObject<HTMLDivElement | null>;
-    onTipX: (x: number) => void;
-    onHover: (id: string | null) => void;
-    onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-    children: ReactNode;
-}) {
-    const isHovered = hovered === id;
-    const style = active ? activeStyle : isHovered ? hoverStyle : undefined;
-
+function Tool({ label, active, disabled, onClick, children }: { label: string; active?: boolean; disabled?: boolean; onClick: () => void; children: ReactNode }) {
     return (
-        <button
-            type="button"
-            disabled={disabled}
-            className={`relative flex size-8 items-center justify-center rounded-xl transition-colors duration-150 ${disabled ? "opacity-35 cursor-not-allowed" : "cursor-pointer"}`}
-            style={style}
-            onMouseEnter={(e) => {
-                if (disabled) return;
-                onHover(id);
-                onTipX(getTipX(wrapRef.current, e.currentTarget));
-            }}
-            onMouseLeave={() => onHover(null)}
-            onClick={onClick}
-            aria-label={label}
-        >
-            {children}
-        </button>
+        <Tooltip title={label} mouseEnterDelay={0.35}>
+            <button
+                type="button"
+                className="grid size-9 place-items-center rounded-lg transition-colors enabled:hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-30 aria-pressed:bg-accent aria-pressed:text-accent-foreground"
+                aria-label={label}
+                aria-pressed={active}
+                disabled={disabled}
+                onClick={onClick}
+            >
+                {children}
+            </button>
+        </Tooltip>
     );
-}
-
-function DockTip({ label, x, theme }: { label: string; x: number; theme: CanvasTheme }) {
-    return (
-        <div
-            className="pointer-events-none absolute -top-9 z-10 flex -translate-x-1/2 items-center rounded-md px-2 py-1 text-xs font-medium backdrop-blur-sm transition-all duration-150 shadow-sm border"
-            style={{
-                left: `${x}px`,
-                background: theme.toolbar.panel,
-                borderColor: theme.toolbar.border,
-                color: theme.toolbar.item,
-            }}
-        >
-            {label}
-        </div>
-    );
-}
-
-function getTipX(container: HTMLDivElement | null, button: HTMLElement) {
-    if (!container) return 0;
-    const cRect = container.getBoundingClientRect();
-    const bRect = button.getBoundingClientRect();
-    return bRect.left + bRect.width / 2 - cRect.left;
-}
-
-function toolLabel(id: string) {
-    switch (id) {
-        case "tool-hand": return "选择/移动";
-        case "tool-undo": return "撤销";
-        case "tool-redo": return "重做";
-        case "tool-text": return "添加文本";
-        case "tool-image": return "添加图片";
-        case "tool-video": return "添加视频";
-        case "tool-audio": return "添加音频";
-        case "tool-config": return "生成配置";
-        case "tool-group": return "组";
-        case "tool-group-selection": return "选中节点打组";
-        case "tool-upload": return "上传本地素材";
-        case "tool-assets": return "我的素材";
-        case "tool-style": return "外观设置";
-        case "tool-layout": return "整理布局";
-        case "tool-save-group": return "存为节点组";
-        case "tool-delete": return "删除选中";
-        default: return "";
-    }
 }

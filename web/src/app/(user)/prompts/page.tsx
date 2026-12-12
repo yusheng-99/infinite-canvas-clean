@@ -2,9 +2,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, Database, RefreshCw, Search, Sparkles, Star, UploadCloud, UserRound } from "lucide-react";
-import { App, Button, Drawer, Empty, Input, Pagination, Select, Spin, Tag } from "antd";
+import { App, Button, Drawer, Empty, Input, Pagination, Select, Space, Spin, Tag } from "antd";
 import { useNavigate } from "react-router-dom";
 
+import { PageSketch } from "@/components/studio-art";
 import { PromptCard } from "@/components/prompts/prompt-card";
 import { PromptDetailDialog } from "@/components/prompts/prompt-detail-dialog";
 import { usePromptLibrary } from "@/components/prompts/use-prompt-library";
@@ -66,50 +67,113 @@ export default function PromptsPage() {
 
     return (
         <div className="app-page thin-scrollbar">
-            <main className="app-page-container max-w-[1600px]">
-                <header className="grid gap-5 border-b border-border/70 pb-5 xl:grid-cols-[minmax(0,1fr)_420px] xl:items-end">
-                    <div>
-                        <div className="page-eyebrow">PROMPT INDEX</div>
-                        <div className="mt-2 flex flex-wrap items-baseline gap-3">
-                            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">提示词广场</h1>
-                            <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                                {prompts.length.toLocaleString()} 条 · {data?.sections.length || 0} 分类 · {favorites.filter((key) => key.startsWith(`${sourceUrl}::`)).length} 收藏
-                            </span>
-                        </div>
-                        <p className="mt-1.5 max-w-2xl text-sm text-muted-foreground">浏览创作者公开的画面方案、参考图与变体，直接送入生图工作台或存入素材库。</p>
+            <main className="app-page-container space-y-5">
+                <header className="library-toolbar">
+                    <div className="w-full sm:max-w-sm">
+                        <Input
+                            prefix={<Search className="size-4 text-muted-foreground" />}
+                            value={keyword}
+                            placeholder="搜索标题、内容、标签或投稿者"
+                            allowClear
+                            onChange={(event) => setKeyword(event.target.value)}
+                        />
                     </div>
-                    <div className="studio-card p-3.5">
-                        <div className="mb-2 flex items-center justify-between text-xs font-medium text-muted-foreground">
-                            <span className="flex items-center gap-1.5"><Database className="size-3.5" />{sourceLabel}</span>
-                            <span className="flex items-center gap-1">
-                                <Button type="text" size="small" icon={<UploadCloud className="size-3.5" />} onClick={contribute}>投稿</Button>
-                                <Button type="text" size="small" icon={<RefreshCw className={cn("size-3.5", query.isFetching && "animate-spin")} />} loading={query.isFetching} onClick={() => void refresh()}>刷新</Button>
-                            </span>
-                        </div>
-                        <Select className="w-full" value={customSourceOpen ? "custom" : sourceUrl} options={[...PROMPT_SOURCES, { label: "自定义 URL", value: "custom" }]} onChange={(value) => { if (value === "custom") setCustomSourceOpen(true); else { setCustomSourceOpen(false); setSourceUrl(value); } }} />
-                        {customSourceOpen ? <Input className="mt-2" value={sourceDraft} placeholder="输入允许跨域访问的 JSON 地址" onChange={(event) => setSourceDraft(event.target.value)} onPressEnter={() => setSourceUrl(sourceDraft)} addonAfter={<button type="button" onClick={() => setSourceUrl(sourceDraft)}>应用</button>} /> : null}
+                    <div className="flex max-w-full flex-wrap items-center gap-2">
+                        <Select
+                            aria-label="提示词数据源"
+                            prefix={<Database className="size-4 text-muted-foreground" />}
+                            className="min-w-44 flex-1 sm:w-60"
+                            value={customSourceOpen ? "custom" : sourceUrl}
+                            options={[...PROMPT_SOURCES, { label: "自定义 URL", value: "custom" }]}
+                            onChange={(value) => {
+                                setCustomSourceOpen(value === "custom");
+                                if (value !== "custom") setSourceUrl(value);
+                            }}
+                        />
+                        <Button aria-label="刷新提示词" title="刷新提示词" icon={<RefreshCw className="size-4" />} loading={query.isFetching} onClick={() => void refresh()} />
+                        <Button type="primary" icon={<UploadCloud className="size-4" />} onClick={contribute}>投稿</Button>
                     </div>
                 </header>
+                {customSourceOpen && (
+                    <Space.Compact className="w-full">
+                        <Input value={sourceDraft} placeholder="输入允许跨域访问的 JSON 地址" onChange={(event) => setSourceDraft(event.target.value)} onPressEnter={() => setSourceUrl(sourceDraft)} />
+                        <Button onClick={() => setSourceUrl(sourceDraft)}>应用</Button>
+                    </Space.Compact>
+                )}
 
-                <section className="studio-card mt-5 p-4">
-                    <div className="grid gap-4 lg:grid-cols-[minmax(260px,420px)_1fr] lg:items-start">
-                        <Input size="large" prefix={<Search className="size-4 text-muted-foreground" />} value={keyword} placeholder="搜索标题、内容、标签或投稿者" allowClear onChange={(event) => setKeyword(event.target.value)} />
-                        <div className="flex flex-wrap gap-2 lg:justify-end">
-                            {[{ id: "all", label: "全部", icon: BookOpen }, { id: "new", label: "最新", icon: Sparkles }, { id: "favorites", label: "我的收藏", icon: Star }, ...((data?.sections || []).map((section) => ({ id: section.id, label: section.title, icon: null })))].map((item) => { const Icon = item.icon; return <button key={item.id} type="button" className={cn("flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition", scope === item.id ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground")} onClick={() => setScope(item.id)}>{Icon ? <Icon className="size-3.5" /> : null}{item.label}</button>; })}
-                        </div>
+                <section className="space-y-3">
+                    <div className="flex flex-wrap items-center gap-1 border-b border-border pb-3">
+                        {[
+                            { id: "all", label: "全部", icon: BookOpen },
+                            { id: "new", label: "最新", icon: Sparkles },
+                            { id: "favorites", label: "我的收藏", icon: Star },
+                            ...(data?.sections || []).map((item) => ({ id: item.id, label: item.title, icon: null })),
+                        ].map(({ id, label, icon: Icon }) => (
+                            <button
+                                key={id}
+                                type="button"
+                                aria-pressed={scope === id}
+                                className={cn("flex h-9 items-center gap-1.5 rounded-lg px-3 text-[13px] transition-colors", scope === id ? "bg-accent font-semibold text-accent-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground")}
+                                onClick={() => setScope(id)}
+                            >
+                                {Icon && <Icon className="size-4" />}{label}
+                            </button>
+                        ))}
                     </div>
-                    {availableTags.length ? <div className="mt-4 flex flex-wrap gap-1.5 border-t border-border/70 pt-4"><Tag.CheckableTag checked={!tags.length} className={cn("filter-tag", !tags.length && "is-active")} onChange={() => setTags([])}>全部标签</Tag.CheckableTag>{availableTags.map((tag) => <Tag.CheckableTag key={tag} checked={tags.includes(tag)} className={cn("filter-tag", tags.includes(tag) && "is-active")} onChange={() => setTags((current) => current.includes(tag) ? current.filter((item) => item !== tag) : [...current, tag])}>{tag}</Tag.CheckableTag>)}</div> : null}
+                    {availableTags.length > 0 && (
+                        <div className="thin-scrollbar flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                            <Tag.CheckableTag checked={!tags.length} className={cn("filter-tag", !tags.length && "is-active")} onChange={() => setTags([])}>全部标签</Tag.CheckableTag>
+                            {availableTags.map((tag) => (
+                                <Tag.CheckableTag
+                                    key={tag}
+                                    checked={tags.includes(tag)}
+                                    className={cn("filter-tag", tags.includes(tag) && "is-active")}
+                                    onChange={() => setTags((current) => current.includes(tag) ? current.filter((item) => item !== tag) : [...current, tag])}
+                                >
+                                    {tag}
+                                </Tag.CheckableTag>
+                            ))}
+                        </div>
+                    )}
                 </section>
 
-                <div className="mt-5 flex items-center justify-between gap-3"><div className="text-sm font-semibold">{scope === "favorites" ? "收藏内容" : scope === "new" ? "最近 48 小时" : "浏览结果"}<span className="ml-2 text-xs font-normal text-muted-foreground">{scopedPrompts.length} 条</span></div>{data?.lastUpdated ? <span className="text-xs text-muted-foreground">数据更新：{data.lastUpdated}</span> : null}</div>
-                {query.isLoading ? <div className="grid min-h-80 place-items-center"><Spin size="large" /></div> : null}
-                {!query.isLoading && pagedPrompts.length ? <div className="mt-4 grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">{pagedPrompts.map((prompt) => <PromptCard key={prompt.id} prompt={prompt} favorite={isFavorite(prompt)} revealed={revealed.has(prompt.id)} onOpen={() => setSelectedPrompt(prompt)} onFavorite={() => favorite(prompt)} onReveal={() => reveal(prompt)} onContributor={() => openContributor(prompt.contributor || "匿名贡献者")} />)}</div> : null}
-                {!query.isLoading && !pagedPrompts.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有找到匹配的提示词" className="py-20" /> : null}
-                {scopedPrompts.length > pageSize ? <div className="flex justify-center py-8"><Pagination current={page} pageSize={pageSize} total={scopedPrompts.length} showSizeChanger={false} onChange={setPage} /></div> : <div className="h-8" />}
+                <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted-foreground">
+                    <p>{scope === "favorites" ? "我的收藏" : scope === "new" ? "最近 48 小时" : "提示词"} · {scopedPrompts.length} 条</p>
+                    <p>{sourceLabel} · {data?.sections.length || 0} 个分类 · {favorites.filter((key) => key.startsWith(`${sourceUrl}::`)).length} 条收藏{data?.lastUpdated && ` · 更新于 ${data.lastUpdated}`}</p>
+                </div>
+                {query.isLoading ? (
+                    <div className="studio-well"><Spin /></div>
+                ) : pagedPrompts.length ? (
+                    <div className="library-grid content-fade-in">
+                        {pagedPrompts.map((prompt) => (
+                            <PromptCard
+                                key={prompt.id}
+                                prompt={prompt}
+                                favorite={isFavorite(prompt)}
+                                revealed={revealed.has(prompt.id)}
+                                onOpen={() => setSelectedPrompt(prompt)}
+                                onFavorite={() => favorite(prompt)}
+                                onReveal={() => reveal(prompt)}
+                                onContributor={() => openContributor(prompt.contributor || "匿名贡献者")}
+                            />
+                        ))}
+                    </div>
+                ) : (
+                    <Empty image={<PageSketch icon={BookOpen} className="mx-auto h-full" />} description={query.isError ? "无法加载当前数据源" : "没有找到匹配的提示词"} className="py-16">
+                        {query.isError
+                            ? <Button onClick={() => void refresh()}>重新加载</Button>
+                            : <Button onClick={() => { setKeyword(""); setScope("all"); setTags([]); }}>清除筛选</Button>}
+                    </Empty>
+                )}
+                {scopedPrompts.length > pageSize && (
+                    <div className="flex justify-center py-4">
+                        <Pagination responsive current={page} pageSize={pageSize} total={scopedPrompts.length} showSizeChanger={false} onChange={setPage} />
+                    </div>
+                )}
             </main>
 
             <Drawer open={Boolean(contributor)} onClose={() => setContributor("")} title={<div className="flex items-center gap-3"><span className="grid size-9 place-items-center rounded-full bg-primary text-primary-foreground"><UserRound className="size-4" /></span><div><div className="font-semibold">{contributor}</div><div className="text-xs font-normal text-muted-foreground">{authorPrompts.length} 条投稿</div></div></div>} size={760}>
-                <div className="mb-4 flex flex-wrap gap-2"><Select value={contributorSection} className="min-w-40" options={[{ label: "全部分类", value: "all" }, ...authorSections.map(([value, label]) => ({ value, label }))]} onChange={setContributorSection} /><Select mode="multiple" allowClear maxTagCount="responsive" value={contributorTags} className="min-w-56 flex-1" placeholder="筛选标签" options={authorAvailableTags.map((tag) => ({ label: tag, value: tag }))} onChange={setContributorTags} /></div>
+                <div className="mb-4 flex flex-wrap gap-2"><Select value={contributorSection} className="min-w-40" options={[{ label: "全部分类", value: "all" }, ...authorSections.map(([value, label]) => ({ value, label }))]} onChange={setContributorSection} /><Select mode="multiple" allowClear maxTagCount="responsive" value={contributorTags} className="min-w-40 flex-1" placeholder="筛选标签" options={authorAvailableTags.map((tag) => ({ label: tag, value: tag }))} onChange={setContributorTags} /></div>
                 <div className="grid gap-4 sm:grid-cols-2">{pagedAuthorPrompts.map((prompt) => <PromptCard key={prompt.id} prompt={prompt} favorite={isFavorite(prompt)} revealed={revealed.has(prompt.id)} onOpen={() => setSelectedPrompt(prompt)} onFavorite={() => favorite(prompt)} onReveal={() => reveal(prompt)} onContributor={() => undefined} />)}</div>
                 {filteredAuthorPrompts.length > contributorPageSize ? <div className="mt-6 flex justify-center"><Pagination current={contributorPage} pageSize={contributorPageSize} total={filteredAuthorPrompts.length} showSizeChanger={false} onChange={setContributorPage} /></div> : null}
             </Drawer>

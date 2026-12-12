@@ -1,10 +1,10 @@
-import localforage from "localforage";
 import { nanoid } from "nanoid";
+import { createLocalKvStore } from "@/lib/local-storage-client";
 import { resolveModelChannel, type AiConfig } from "@/stores/use-config-store";
 
 export type ImageRequestDetails = { method: string; url: string; body?: unknown; headers?: unknown; params?: unknown };
 export type ImageLog = { id: string; time: number; model: string; channel: string; mode: string; prompt: string; size: string; resolution: string; quality: string; count: string; references: number; mask: boolean; status: string; duration?: number; requests?: Array<ImageRequestDetails & { time: number }>; retries: Array<{ time: number; message: string }>; error?: string };
-const logs = localforage.createInstance({ name: "infinite-canvas", storeName: "image_request_logs" });
+const logs = createLocalKvStore("image_request_logs");
 export async function readImageLogs() {
     const items: ImageLog[] = [];
     await logs.iterate<ImageLog, void>((item) => { items.push(item); });

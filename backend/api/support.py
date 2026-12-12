@@ -10,7 +10,6 @@ from fastapi import HTTPException, Request
 from fastapi.routing import APIRoute
 from services.config import config
 
-HELPER_PATHS = {"/api/internal/accounts/firefly-context", "/api/internal/accounts/firefly-rotation-status", "/api/internal/accounts/firefly-rotation-candidate"}
 
 
 def account_id(token: str) -> str:
@@ -30,14 +29,14 @@ def account_tokens(values: list[str]) -> list[str]:
     return [account_token(value) for value in values]
 
 
-PUBLIC_ACCOUNT_FIELDS = {"email", "source_type", "type", "status", "quota", "image_quota_unknown", "user_id", "account_id", "image_inflight", "image_cooldown_seconds", "last_used_at", "last_refresh_at", "last_refresh_error", "last_refresh_error_at", "last_token_refresh_at", "last_token_refresh_error", "last_token_refresh_error_at", "last_invalid_at", "invalid_count", "expires_at", "firefly_credentials_expired", "firefly_browser_verified_at", "firefly_browser_generation_status", "firefly_rotation_pending_reason", "firefly_arp_refresh_required"}
+PUBLIC_ACCOUNT_FIELDS = {"email", "source_type", "type", "status", "quota", "image_quota_unknown", "user_id", "account_id", "image_inflight", "image_cooldown_seconds", "last_used_at", "last_refresh_at", "last_refresh_error", "last_refresh_error_at", "last_token_refresh_at", "last_token_refresh_error", "last_token_refresh_error_at", "last_invalid_at", "invalid_count", "expires_at"}
 
 
 def public_account(item: dict) -> dict:
     result = {key: value for key, value in item.items() if key in PUBLIC_ACCOUNT_FIELDS}
     result["id"] = account_id(str(item.get("access_token") or ""))
     result["last_refresh_error"] = item.get("last_refresh_error") or item.get("last_token_refresh_error")
-    for key in ("refresh_token", "password", "firefly_cookie", "x_arp_session_id"):
+    for key in ("refresh_token", "password"):
         result["has_" + key] = bool(item.get(key))
     return result
 
@@ -46,7 +45,7 @@ def public_result(value):
     from utils.log import logger
     from services.account_service import account_service
     secrets = set()
-    for account in account_service.list_accounts():
+    for account in account_service.list_accounts(include_retired=True):
         for key, item in account.items():
             if key.lower().endswith("_token") or key.lower() in {"token", "cookie", "firefly_cookie", "password", "x_arp_session_id", "x_arp_sessions", "arp_pool"}:
                 if isinstance(item, str) and len(item) >= 6:
@@ -58,7 +57,7 @@ def public_result(value):
         if isinstance(item, dict):
             if item.get("access_token") and ("source_type" in item or "quota" in item):
                 item = public_account(item)
-            return {key: clean(value) for key, value in item.items() if key not in {"access_token", "refresh_token", "id_token", "password", "firefly_cookie", "cookie", "x_arp_session_id", "x_arp_sessions", "authorization"}}
+            return {key: clean(value) for key, value in item.items() if key not in {"access_token", "refresh_token", "id_token", "password", "firefly_cookie", "cookie", "x_arp_session_id", "x_arp_sessions", "arp_pool", "authorization"}}
         if isinstance(item, list):
             return [clean(value) for value in item]
         if isinstance(item, str):

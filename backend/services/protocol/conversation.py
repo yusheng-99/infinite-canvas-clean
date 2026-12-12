@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import re
 import threading
@@ -14,21 +13,12 @@ import tiktoken
 
 from services.account_service import account_service
 from services.config import config
-from services.firefly_backend_api import (
-    FIREFLY_CREDENTIALS_EXPIRED_MESSAGE,
-    FireflyAccessTokenError,
-    FireflyArpSessionError,
-    FireflyImageSizeError,
-    FireflyJobFailed,
-    _parse_size as parse_firefly_image_size,
-)
 from services.image_storage_service import image_storage_service
 from services.openai_backend_api import ImageContentPolicyError, ImagePollTimeoutError, OpenAIBackendAPI
 from utils.helper import (
     IMAGE_MODELS,
     extract_image_from_message_content,
     is_codex_image_model,
-    is_firefly_image_model,
     is_supported_image_model,
     split_image_model,
 )
@@ -1272,32 +1262,6 @@ def stream_codex_image_outputs(
     raise ImageGenerationError("No image result found in response")
 
 
-def stream_firefly_image_outputs(
-        backend: Any,
-        request: ConversationRequest,
-        index: int = 1,
-        total: int = 1,
-) -> Iterator[ImageOutput]:
-    images = backend.generate_image(
-        prompt=request.prompt,
-        images=request.images or [],
-        size=request.size,
-        quality=request.quality,
-        model=request.model,
-    )
-    data = format_image_result(
-        [{"b64_json": base64.b64encode(item).decode("ascii"), "revised_prompt": request.prompt} for item in images],
-        request.prompt,
-        request.response_format,
-        request.base_url,
-        int(time.time()),
-    )["data"]
-    if data:
-        yield ImageOutput(kind="result", model=request.model, index=index, total=total, data=data)
-        return
-    raise ImageGenerationError("No image result found in response")
-
-
 def _generate_single_image(
         request: ConversationRequest,
         index: int,
@@ -1308,11 +1272,6 @@ def _generate_single_image(
     该函数在独立线程中运行，每个线程使用不同的账号，
     实现并行生图，避免串行超时阻塞。
     """
-    # A 401 invalidates one browser-bound Firefly credential. Retry through
-    # the account pool so an unrelated healthy account can finish this image.
-    MAX_FIREFLY_CREDENTIAL_RETRIES = 2
-
-    firefly_credential_retry_count = 0
     account_email = ""
     excluded_tokens: set[str] = set()
 
@@ -1322,17 +1281,11 @@ def _generate_single_image(
                 request.progress_callback("getting_account")
             plan_type, _ = split_image_model(request.model)
             codex_model = is_codex_image_model(request.model)
-            firefly_model = is_firefly_image_model(request.model)
-            firefly_prompt_fingerprint = (
-                hashlib.sha256(str(request.prompt or "").strip().encode("utf-8")).hexdigest()
-                if firefly_model else ""
-            )
             token = account_service.get_available_access_token(
                 excluded_tokens=excluded_tokens,
-                plan_type=None if firefly_model else plan_type,
-                source_type="adobe_firefly" if firefly_model else ("codex" if codex_model else "chatgpt"),
+                plan_type=plan_type,
+                source_type="codex" if codex_model else "chatgpt",
                 plan_types=("plus", "team", "pro") if codex_model and not plan_type else None,
-                firefly_prompt_fingerprint=firefly_prompt_fingerprint,
             )
         except RuntimeError as exc:
             raise ImageGenerationError(str(exc) or "image generation failed", account_email=account_email) from exc
@@ -1352,20 +1305,8 @@ def _generate_single_image(
         })
         backend = None
         try:
-            if firefly_model:
-                from services.firefly_backend_api import FireflyBackendAPI
-
-                arp_session_id = account_service.acquire_firefly_arp(token) if hasattr(account_service, "acquire_firefly_arp") else None
-                backend = FireflyBackendAPI(
-                    access_token=token,
-                    account=account,
-                    arp_session_id=arp_session_id,
-                    reuse_session=True,
-                )
-                stream_fn = stream_firefly_image_outputs
-            else:
-                backend = OpenAIBackendAPI(access_token=token)
-                stream_fn = stream_codex_image_outputs if codex_model else stream_image_outputs
+            backend = OpenAIBackendAPI(access_token=token)
+            stream_fn = stream_codex_image_outputs if codex_model else stream_image_outputs
             if request.progress_callback:
                 backend.progress_callback = request.progress_callback
             if request.task_callback:
@@ -1373,7 +1314,7 @@ def _generate_single_image(
                     nonlocal upstream_accepted
                     if update.get("phase") == "accepted":
                         upstream_accepted = True
-                    request.task_callback({"access_token": token, "account_ref": str(account.get("user_id") or account.get("email") or account.get("account_id") or ""), "provider": "adobe" if firefly_model else "codex" if codex_model else "gpt", **({"arp_session_id": backend.arp_session_id, "browser_context": backend.browser_context} if firefly_model else {}), **update})
+                    request.task_callback({"access_token": token, "account_ref": str(account.get("user_id") or account.get("email") or account.get("account_id") or ""), "provider": "codex" if codex_model else "gpt", **update})
                 backend.task_callback = task_callback
             outputs: list[ImageOutput] = []
             for output in stream_fn(backend, request, index, total):
@@ -1410,54 +1351,10 @@ def _generate_single_image(
                 return outputs
             account_service.mark_image_result(token, True)
             return outputs
-        except FireflyArpSessionError as exc:
-            account_service.mark_image_result(token, False, upstream_status=408)
-            raise ImageGenerationError(str(exc), status_code=503, error_type="server_error", code="firefly_sherlock_rejected", account_email=account_email, definitive=True) from exc
-        except FireflyAccessTokenError as exc:
-            excluded_tokens.add(token)
-            if backend is not None and hasattr(backend, "invalidate_session"):
-                backend.invalidate_session()
-            account_service.mark_firefly_credentials_expired(token, "image_stream", str(exc))
-            account_service.mark_image_result(token, False, upstream_status=401)
-            logger.warning({
-                "event": "firefly_credentials_expired",
-                "request_token": token,
-                "account_email": account_email,
-                "index": index,
-            })
-            if not emitted_for_token and not upstream_accepted and firefly_credential_retry_count < MAX_FIREFLY_CREDENTIAL_RETRIES:
-                firefly_credential_retry_count += 1
-                logger.info({
-                    "event": "firefly_credential_account_retry",
-                    "account_email": account_email,
-                    "retry_count": firefly_credential_retry_count,
-                    "index": index,
-                })
-                continue
-            raise ImageGenerationError(
-                FIREFLY_CREDENTIALS_EXPIRED_MESSAGE,
-                status_code=503,
-                error_type="server_error",
-                code="firefly_credentials_expired",
-                account_email=account_email,
-            ) from exc
-        except FireflyImageSizeError as exc:
-            account_service.mark_image_result(token, False)
-            raise ImageGenerationError(
-                str(exc),
-                status_code=400,
-                error_type="invalid_request_error",
-                code="invalid_image_size",
-                param="size",
-                account_email=account_email,
-            ) from exc
         except ImagePollTimeoutError as exc:
             account_service.mark_image_result(token, False)
             if account_email:
                 setattr(exc, "account_email", account_email)
-            raise
-        except FireflyJobFailed:
-            account_service.mark_image_result(token, False)
             raise
         except ImageContentPolicyError as exc:
             account_service.mark_image_result(token, False)
@@ -1528,15 +1425,6 @@ def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[Ima
     """并行生成多张图片，每张图片使用独立线程和账号，互不阻塞。"""
     if not is_supported_image_model(request.model):
         raise ImageGenerationError("unsupported image model,supported models: " + ", ".join(sorted(IMAGE_MODELS)))
-
-    if is_firefly_image_model(request.model):
-        try:
-            parse_firefly_image_size(request.size, request.model)
-        except FireflyImageSizeError as exc:
-            raise ImageGenerationError(
-                str(exc), status_code=400, error_type="invalid_request_error",
-                code="invalid_image_size", param="size",
-            ) from exc
 
     if request.n <= 1:
         # 单张图片，直接执行（无需线程池开销）

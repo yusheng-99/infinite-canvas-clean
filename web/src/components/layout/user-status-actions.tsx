@@ -1,48 +1,21 @@
-"use client";
-
-import type { CSSProperties } from "react";
-import { Keyboard, Settings2 } from "lucide-react";
+import { Settings } from "lucide-react";
 
 import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
-import { GitHubLink } from "@/components/layout/github-link";
-import { VersionReleaseModal } from "@/components/layout/version-release-modal";
-import { cn } from "@/lib/utils";
-import { canvasThemes } from "@/lib/canvas-theme";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
-type UserStatusActionsProps = {
-    showConfig?: boolean;
-    variant?: "default" | "canvas";
-    onOpenShortcuts?: () => void;
-};
-
-export function UserStatusActions({ showConfig = true, variant = "default", onOpenShortcuts }: UserStatusActionsProps) {
+export function UserStatusActions() {
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
-    const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
-    const canvasTheme = canvasThemes[theme];
-    const naturalIconClass = "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-secondary hover:text-foreground [&_svg]:size-4";
-    const iconStyle: CSSProperties | undefined = variant === "canvas" ? { color: canvasTheme.node.text } : undefined;
-    const versionStyle = iconStyle;
-    const gitHubClassName = "size-7 text-base";
-    const gitHubStyle = iconStyle;
+    const openConfig = useConfigStore((state) => state.openConfigDialog);
+    const themeLabel = theme === "dark" ? "切换到浅色主题" : "切换到深色主题";
 
     return (
         <div className="inline-flex shrink-0 items-center gap-1">
-            {showConfig ? (
-                <button type="button" className={naturalIconClass} style={iconStyle} onClick={() => openConfigDialog(false)} aria-label="配置" title="配置">
-                    <Settings2 className="size-4" />
-                </button>
-            ) : null}
-            <AnimatedThemeToggler theme={theme} onThemeChange={setTheme} className={naturalIconClass} style={iconStyle} aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"} title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"} />
-            <VersionReleaseModal style={versionStyle} />
-            <GitHubLink className={cn("rounded-md bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground", gitHubClassName)} style={gitHubStyle} />
-            {onOpenShortcuts ? (
-                <button type="button" className={naturalIconClass} style={iconStyle} onClick={onOpenShortcuts} aria-label="快捷键" title="快捷键">
-                    <Keyboard className="size-4" />
-                </button>
-            ) : null}
+            <AnimatedThemeToggler theme={theme} onThemeChange={setTheme} className="icon-button [&_svg]:size-[18px]" aria-label={themeLabel} title={themeLabel} />
+            <button type="button" className="icon-button" onClick={() => openConfig(false)} aria-label="配置与用户偏好" title="配置与用户偏好">
+                <Settings className="size-[18px]" />
+            </button>
         </div>
     );
 }

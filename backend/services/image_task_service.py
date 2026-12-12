@@ -21,6 +21,7 @@ TASK_STATUS_ERROR = "error"
 TASK_STATUS_INTERRUPTED = "interrupted"
 TERMINAL_STATUSES = {TASK_STATUS_SUCCESS, TASK_STATUS_ERROR}
 UNFINISHED_STATUSES = {TASK_STATUS_QUEUED, TASK_STATUS_RUNNING}
+RETIRED_CHANNEL_MESSAGE = "内置 Adobe 渠道已移除，无法继续未完成的任务"
 
 
 def _now_iso() -> str:
@@ -63,6 +64,11 @@ def _collect_image_urls(data: list[Any]) -> list[str]:
     return urls
 
 
+def _is_retired_task(task: dict[str, Any]) -> bool:
+    upstream = task.get("upstream") or {}
+    return task.get("mode") == "video" or upstream.get("provider") == "adobe" or _clean(task.get("model")).lower().startswith("firefly-")
+
+
 def _public_task(task: dict[str, Any]) -> dict[str, Any]:
     item = {
         "id": task.get("id"),
@@ -74,7 +80,8 @@ def _public_task(task: dict[str, Any]) -> dict[str, Any]:
         "created_at": task.get("created_at"),
         "updated_at": task.get("updated_at"),
     }
-    item["resumable"] = bool((task.get("upstream") or {}).get("result_url") or (task.get("upstream") or {}).get("conversation_id"))
+    retired = _is_retired_task(task)
+    item["resumable"] = not retired and bool((task.get("upstream") or {}).get("conversation_id"))
     if task.get("error_code"):
         item["error_code"] = task["error_code"]
     if task.get("error_status"):
@@ -100,6 +107,9 @@ def _public_task(task: dict[str, Any]) -> dict[str, Any]:
             base_ts = task.get("created_ts") or task.get("updated_ts")
         if base_ts:
             item["elapsed_secs"] = round(time.time() - base_ts, 1)
+    if retired and item["status"] not in TERMINAL_STATUSES:
+        item.update(status=TASK_STATUS_ERROR, error=RETIRED_CHANNEL_MESSAGE, error_code="builtin_source_removed")
+        item.pop("elapsed_secs", None)
     return item
 
 
@@ -176,9 +186,6 @@ class ImageTaskService:
         }
         return self._submit(identity, client_task_id=client_task_id, mode="edit", payload=payload)
 
-    def submit_video(self, identity: dict, *, client_task_id: str, payload: dict) -> dict:
-        return self._submit(identity, client_task_id=client_task_id, mode="video", payload=payload)
-
     def _start_worker(self, target, args, name):
         def run():
             try:
@@ -195,7 +202,7 @@ class ImageTaskService:
         self._stop_event.clear()
         for task in list(self._tasks.values()):
             upstream = task.get("upstream") or {}
-            if task.get("status") == TASK_STATUS_INTERRUPTED and (upstream.get("result_url") or upstream.get("conversation_id")):
+            if not _is_retired_task(task) and task.get("status") == TASK_STATUS_INTERRUPTED and upstream.get("conversation_id"):
                 self.resume_poll({"id": task["owner_id"]}, task["id"], 120)
 
     def stop(self):
@@ -302,8 +309,7 @@ class ImageTaskService:
                     self._update_task(key, upstream=upstream)
         payload_with_progress = {**payload, "progress_callback": progress_callback, "task_callback": task_callback}
         try:
-            from services.canvas_video import generate_video
-            handler = generate_video if mode == "video" else self.edit_handler if mode == "edit" else self.generation_handler
+            handler = self.edit_handler if mode == "edit" else self.generation_handler
             result = handler(payload_with_progress)
             if not isinstance(result, dict):
                 raise RuntimeError("image task returned streaming result unexpectedly")
@@ -373,8 +379,8 @@ class ImageTaskService:
         account_email: str = "",
         task_id: str = "",
     ) -> None:
-        endpoint = "/api/internal/videos" if mode == "video" else "/api/internal/images/edits" if mode == "edit" else "/api/internal/images/generations"
-        summary_prefix = "视频生成" if mode == "video" else "图生图" if mode == "edit" else "文生图"
+        endpoint = "/api/internal/images/edits" if mode == "edit" else "/api/internal/images/generations"
+        summary_prefix = "图生图" if mode == "edit" else "文生图"
         detail = {
             "key_id": identity.get("id"),
             "key_name": identity.get("name"),
@@ -471,7 +477,7 @@ class ImageTaskService:
     def _recover_unfinished_locked(self) -> bool:
         changed = False
         for task in self._tasks.values():
-            if task.get("status") in UNFINISHED_STATUSES:
+            if not _is_retired_task(task) and task.get("status") in UNFINISHED_STATUSES:
                 task["status"] = TASK_STATUS_INTERRUPTED
                 task["error"] = "服务已重启；仅查询原任务，提交结果未确认时不会重新生成"
                 task["updated_at"] = _now_iso()
@@ -501,8 +507,10 @@ class ImageTaskService:
                 raise ValueError("任务不存在")
             if task["status"] in {TASK_STATUS_RUNNING, TASK_STATUS_QUEUED, TASK_STATUS_SUCCESS}:
                 return _public_task(task)
+            if _is_retired_task(task):
+                raise ValueError(RETIRED_CHANNEL_MESSAGE)
             upstream = task.get("upstream") or {}
-            if not upstream.get("result_url") and not upstream.get("conversation_id"):
+            if not upstream.get("conversation_id"):
                 raise ValueError("没有可查询的上游任务编号；提交结果未确认，请核对账号记录，不会自动重新生成")
             self._update_task(key, status=TASK_STATUS_RUNNING, error="")
             self._start_worker(self._run_resume_poll, (key, dict(task), extra_timeout_secs), f"canvas-resume-{task_id[:16]}")
@@ -510,10 +518,8 @@ class ImageTaskService:
 
     def _run_resume_poll(self, key: str, task: dict, timeout: float):
         from services.account_service import account_service
-        from services.firefly_backend_api import FireflyBackendAPI
         from services.openai_backend_api import ImageContentPolicyError, OpenAIBackendAPI
         from services.protocol.conversation import format_image_result
-        from services.canvas_video import save_video
         import base64
 
         backend = None
@@ -528,22 +534,14 @@ class ImageTaskService:
                 token = str(account.get("access_token") or "") if account else ""
             if not account:
                 raise ValueError("原任务的账号已删除，无法继续查询")
-            if upstream.get("provider") == "adobe":
-                backend = FireflyBackendAPI(token, {**account, **upstream.get("browser_context", {})}, arp_session_id=upstream.get("arp_session_id"), reuse_session=True)
-                if task["mode"] == "video":
-                    result = save_video(backend.poll_video_result(upstream["result_url"], upstream.get("prompt", ""))[0])
-                else:
-                    images = backend._poll_result(upstream["result_url"], upstream.get("prompt", ""))
-                    result = format_image_result([{"b64_json": base64.b64encode(item).decode()} for item in images], "", "url", "/api/internal", int(time.time()))
-            else:
-                backend = OpenAIBackendAPI(token)
-                conversation_id = upstream["conversation_id"]
-                files, sediments = backend._poll_image_results(conversation_id, timeout)
-                urls = backend.resolve_conversation_image_urls(conversation_id, files, sediments, poll=False)
-                if not urls:
-                    raise RuntimeError("原任务暂未返回图片，请稍后继续查询")
-                images = backend.download_image_bytes(urls)
-                result = format_image_result([{"b64_json": base64.b64encode(item).decode()} for item in images], "", "url", "/api/internal", int(time.time()))
+            backend = OpenAIBackendAPI(token)
+            conversation_id = upstream["conversation_id"]
+            files, sediments = backend._poll_image_results(conversation_id, timeout)
+            urls = backend.resolve_conversation_image_urls(conversation_id, files, sediments, poll=False)
+            if not urls:
+                raise RuntimeError("原任务暂未返回图片，请稍后继续查询")
+            images = backend.download_image_bytes(urls)
+            result = format_image_result([{"b64_json": base64.b64encode(item).decode()} for item in images], "", "url", "/api/internal", int(time.time()))
             self._update_task(key, status=TASK_STATUS_SUCCESS, data=result["data"], error="", error_code="", error_status=None)
         except Exception as exc:
             update = {"status": TASK_STATUS_ERROR if getattr(exc, "definitive", False) else TASK_STATUS_INTERRUPTED, "error": str(exc)}

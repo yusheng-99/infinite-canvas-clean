@@ -1,12 +1,16 @@
 "use client";
 
-import localforage from "localforage";
 import { nanoid } from "nanoid";
+import { cleanupWorkspaceMedia, deleteWorkspaceMedia, uploadWorkspaceMedia, WORKSPACE_STORAGE_BASE } from "@/lib/local-storage-client";
 
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
 
-const store = localforage.createInstance({ name: "infinite-canvas", storeName: "media_files" });
-const objectUrls = new Map<string, string>();
+const mediaVersions = new Map<string, number>();
+
+export function getMediaFileUrl(storageKey: string) {
+    const version = mediaVersions.get(storageKey);
+    return `${WORKSPACE_STORAGE_BASE}/media/${encodeURIComponent(storageKey)}${version ? `?v=${version}` : ""}`;
+}
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file"): Promise<UploadedFile> {
     let blob: Blob;
@@ -17,53 +21,49 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file"): Pr
         if (/^(text\/html|application\/json)/i.test(blob.type)) throw new Error("文件接口返回了错误内容");
     } else blob = input;
     const storageKey = `${prefix}:${nanoid()}`;
-    await store.setItem(storageKey, blob);
-    const url = URL.createObjectURL(blob);
-    objectUrls.set(storageKey, url);
-    const meta = blob.type.startsWith("video/") ? await readVideoMeta(url) : blob.type.startsWith("audio/") ? await readAudioMeta(url) : {};
-    return { url, storageKey, bytes: blob.size, mimeType: blob.type || "application/octet-stream", ...meta };
+    const uploaded = await uploadWorkspaceMedia(storageKey, blob, true);
+    let meta: { width?: number; height?: number; durationMs?: number } = {};
+    if (typeof document !== "undefined" && (blob.type.startsWith("video/") || blob.type.startsWith("audio/"))) {
+        const tempUrl = URL.createObjectURL(blob);
+        try {
+            meta = blob.type.startsWith("video/") ? await readVideoMeta(tempUrl) : await readAudioMeta(tempUrl);
+        } finally {
+            URL.revokeObjectURL(tempUrl);
+        }
+    }
+    return {
+        url: uploaded.url,
+        storageKey: uploaded.storageKey,
+        bytes: uploaded.bytes,
+        mimeType: uploaded.mimeType || blob.type || "application/octet-stream",
+        ...meta,
+    };
 }
 
 export async function resolveMediaUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
-    const cached = objectUrls.get(storageKey);
-    if (cached) return cached;
-    const blob = await store.getItem<Blob>(storageKey);
-    if (!blob) return fallback;
-    const url = URL.createObjectURL(blob);
-    objectUrls.set(storageKey, url);
-    return url;
+    return getMediaFileUrl(storageKey);
 }
 
 export async function getMediaBlob(storageKey: string) {
-    return store.getItem<Blob>(storageKey);
+    const response = await fetch(getMediaFileUrl(storageKey), { credentials: "same-origin" });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`读取文件失败：${response.status}`);
+    return response.blob();
 }
 
 export async function setMediaBlob(storageKey: string, blob: Blob) {
-    await store.setItem(storageKey, blob);
-    const url = URL.createObjectURL(blob);
-    objectUrls.set(storageKey, url);
-    return url;
+    await uploadWorkspaceMedia(storageKey, blob, true);
+    mediaVersions.set(storageKey, Date.now());
+    return getMediaFileUrl(storageKey);
 }
 
 export async function deleteStoredMedia(keys: Iterable<string>) {
-    await Promise.all(
-        Array.from(new Set(keys)).map(async (key) => {
-            const url = objectUrls.get(key);
-            if (url) URL.revokeObjectURL(url);
-            objectUrls.delete(key);
-            await store.removeItem(key);
-        }),
-    );
+    await deleteWorkspaceMedia(keys);
 }
 
 export async function cleanupUnusedMedia(usedData: unknown) {
-    const usedKeys = collectMediaStorageKeys(usedData);
-    const unused: string[] = [];
-    await store.iterate((_value, key) => {
-        if (!usedKeys.has(key)) unused.push(key);
-    });
-    await Promise.all(unused.map((key) => store.removeItem(key)));
+    await cleanupWorkspaceMedia("media", collectMediaStorageKeys(usedData));
 }
 
 export function collectMediaStorageKeys(value: unknown, keys = new Set<string>()) {

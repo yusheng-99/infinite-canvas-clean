@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import base64
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.image_inputs import parse_image_edit_request, read_image_sources
@@ -13,35 +13,22 @@ from services.canvas_models import list_models, validate_model
 from services.canvas_video import video_path
 from services.config import config
 from services.content_filter import check_request, request_text
-from services.firefly_backend_api import FireflyImageSizeError, _parse_size as parse_firefly_image_size, validate_video_parameters
 from services.image_service import get_image_response, get_thumbnail_response
 from services.image_task_service import image_task_service
 from services.log_service import LoggedCall, log_service
+from services import workspace_storage
 from services.protocol import openai_v1_response
 from services.proxy_service import proxy_settings, test_clearance, test_proxy
-from utils.helper import is_firefly_image_model, is_supported_image_model
 
 
 class ImageRequest(BaseModel):
     client_task_id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
-    source: Literal["gpt", "codex", "adobe"]
+    source: Literal["gpt", "codex"]
     prompt: str = Field(min_length=1)
     model: str
     n: int = Field(default=1, ge=1, le=15)
     size: str | None = None
     quality: str = "auto"
-
-
-class VideoRequest(BaseModel):
-    client_task_id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
-    source: Literal["adobe"] = "adobe"
-    prompt: str = Field(min_length=1)
-    model: str
-    seconds: int = Field(ge=3, le=15)
-    aspect_ratio: str = "16:9"
-    resolution: str = "720p"
-    generate_audio: bool = True
-    images: list[str] = Field(default_factory=list, max_length=2)
 
 
 class TextRequest(BaseModel):
@@ -52,20 +39,15 @@ class TextRequest(BaseModel):
     stream: bool = True
 
 
-def validate_image(body: ImageRequest, mode: str) -> None:
-    validate_model(body.source, body.model, "image")
-    if not is_supported_image_model(body.model):
-        raise HTTPException(400, "不支持的图片模型")
-    if is_firefly_image_model(body.model):
-        try:
-            parse_firefly_image_size(body.size, body.model)
-        except FireflyImageSizeError as exc:
-            raise HTTPException(400, {"message": str(exc), "code": "invalid_image_size"}) from exc
-        if mode == "edit" and body.model == "firefly-image-4":
-            raise HTTPException(400, "Firefly Image 4 不支持参考图编辑")
-
-
 LOCAL_IDENTITY = {"id": "admin", "name": "本机管理", "role": "admin"}
+
+
+def _cached_file_response(request: Request, path, mime_type: str):
+    stat = path.stat()
+    etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return FileResponse(path, media_type=mime_type, stat_result=stat, headers={"ETag": etag})
 
 
 def create_router() -> APIRouter:
@@ -90,7 +72,7 @@ def create_router() -> APIRouter:
     @router.post("/images/generations")
     async def images(body: ImageRequest):
         identity = LOCAL_IDENTITY
-        validate_image(body, "generate")
+        validate_model(body.source, body.model, "image")
         await run_in_threadpool(check_request, body.prompt)
         items = []
         for index in range(body.n):
@@ -104,7 +86,7 @@ def create_router() -> APIRouter:
         # Source is a channel property, never inferred from an untrusted model name.
         source = (await request.json()).get("source") if request.headers.get("content-type", "").startswith("application/json") else (await request.form()).get("source")
         body = ImageRequest.model_validate({**payload, "source": source})
-        validate_image(body, "edit")
+        validate_model(body.source, body.model, "image")
         if not 1 <= len(images) <= 10 or len(masks) > 1:
             raise HTTPException(400, "参考图需要 1～10 张，蒙版最多 1 张")
         if masks and len(images) != 1:
@@ -117,22 +99,6 @@ def create_router() -> APIRouter:
             items.append(await run_in_threadpool(image_task_service.submit_edit, identity, client_task_id=f"{body.client_task_id}-{index}", prompt=body.prompt, model=body.model, size=body.size, quality=body.quality, base_url="/api/internal", images=image_bytes, masks=mask_bytes))
         return {"items": items}
 
-    @router.post("/videos")
-    async def videos(body: VideoRequest):
-        identity = LOCAL_IDENTITY
-        validate_model(body.source, body.model, "video")
-        validate_video_parameters(body.model, body.seconds, body.aspect_ratio, body.resolution)
-        if body.images:
-            images = await read_image_sources(body.images)
-            if any(len(data) > 10 * 1024 * 1024 for data, _, _ in images):
-                raise HTTPException(400, "视频参考图每张最多 10MB")
-            encoded = [base64.b64encode(data).decode() for data, _, _ in images]
-        else:
-            encoded = []
-        await run_in_threadpool(check_request, body.prompt)
-        payload = {**body.model_dump(exclude={"client_task_id", "source"}), "images": encoded}
-        return await run_in_threadpool(image_task_service.submit_video, identity, client_task_id=body.client_task_id, payload=payload)
-
     @router.post("/tasks/{task_id}/resume")
     async def resume(task_id: str):
         identity = LOCAL_IDENTITY
@@ -144,7 +110,7 @@ def create_router() -> APIRouter:
         validate_model(body.source, body.model, "text")
         payload = body.model_dump(exclude={"source"})
         if payload.get("tools"):
-            raise HTTPException(400, "内置文本入口不执行工具；请使用图片或视频生成入口")
+            raise HTTPException(400, "内置文本入口不执行工具；请使用图片生成入口")
         call = LoggedCall(identity, "/api/internal/text", body.model, "文本生成", request_text=request_text(body.input))
         await run_in_threadpool(check_request, request_text(body.input))
         if body.source == "codex":
@@ -162,8 +128,111 @@ def create_router() -> APIRouter:
 
     @router.get("/videos/{filename}", include_in_schema=False)
     async def video_file(filename: str):
-        from fastapi.responses import FileResponse
         return FileResponse(video_path(filename))
+
+    @router.get("/storage/status")
+    async def storage_status():
+        return await run_in_threadpool(workspace_storage.workspace_status)
+
+    @router.post("/storage/migrated")
+    async def storage_migrated(request: Request):
+        body: dict = {}
+        if int(request.headers.get("content-length") or 0) > 0:
+            parsed = await request.json()
+            if isinstance(parsed, dict):
+                body = parsed
+        migrated = bool(body.get("migrated", True))
+        state_migrated = bool(body.get("state_migrated", True))
+        return await run_in_threadpool(workspace_storage.mark_migrated, migrated, state_migrated)
+
+    @router.get("/storage/usage")
+    async def storage_usage():
+        return await run_in_threadpool(workspace_storage.workspace_usage)
+
+    @router.post("/storage/media")
+    async def storage_upload_media(storage_key: str = Form(...), overwrite: bool = Form(True), file: UploadFile = File(...)):
+        content = await file.read()
+        return await run_in_threadpool(workspace_storage.save_media, storage_key, content, file.content_type or "", overwrite)
+
+    @router.post("/storage/media/delete")
+    async def storage_delete_media(body: dict):
+        keys = body.get("keys")
+        if not isinstance(keys, list):
+            raise HTTPException(400, "缺少要删除的媒体标识列表")
+        return {"removed": await run_in_threadpool(workspace_storage.delete_media, [str(item) for item in keys if item])}
+
+    @router.post("/storage/media/missing")
+    async def storage_missing_media(body: dict):
+        keys = body.get("keys")
+        if not isinstance(keys, list):
+            raise HTTPException(400, "缺少媒体标识列表")
+        return {"missing": await run_in_threadpool(workspace_storage.missing_media_keys, [str(item) for item in keys if item])}
+
+    @router.post("/storage/media/cleanup")
+    async def storage_cleanup_media(body: dict):
+        kind = str(body.get("kind") or "")
+        keep_keys = body.get("keep_keys")
+        if kind not in {"image", "media"} or not isinstance(keep_keys, list):
+            raise HTTPException(400, "无效的媒体清理参数")
+        return {"removed": await run_in_threadpool(workspace_storage.cleanup_media, kind, [str(item) for item in keep_keys if item])}
+
+    @router.get("/storage/media/{storage_key}", include_in_schema=False)
+    async def storage_get_media(request: Request, storage_key: str):
+        path, mime_type = await run_in_threadpool(workspace_storage.get_media_path, storage_key)
+        return _cached_file_response(request, path, mime_type)
+
+    @router.get("/storage/thumbnail/{storage_key}", include_in_schema=False)
+    async def storage_get_thumbnail(request: Request, storage_key: str):
+        path, mime_type = await run_in_threadpool(workspace_storage.get_thumbnail_path, storage_key)
+        return _cached_file_response(request, path, mime_type)
+
+    @router.get("/storage/state/{name}")
+    async def storage_get_state(name: str):
+        return await run_in_threadpool(workspace_storage.get_state, name)
+
+    @router.post("/storage/state/{name}")
+    async def storage_set_state(name: str, body: dict):
+        value = body.get("value")
+        if not isinstance(value, str):
+            raise HTTPException(400, "缺少有效的状态内容")
+        return await run_in_threadpool(workspace_storage.set_state, name, value)
+
+    @router.post("/storage/state/{name}/remove")
+    async def storage_remove_state(name: str):
+        return await run_in_threadpool(workspace_storage.remove_state, name)
+
+    @router.get("/storage/kv/{store}")
+    async def storage_kv_all(store: str):
+        return await run_in_threadpool(workspace_storage.kv_get_all, store)
+
+    @router.get("/storage/kv/{store}/item")
+    async def storage_kv_item(store: str, key: str):
+        return await run_in_threadpool(workspace_storage.kv_get_item, store, key)
+
+    @router.post("/storage/kv/{store}/set")
+    async def storage_kv_set(store: str, body: dict):
+        key = body.get("key")
+        if not isinstance(key, str) or not key:
+            raise HTTPException(400, "缺少记录键")
+        return await run_in_threadpool(workspace_storage.kv_set_item, store, key, body.get("value"))
+
+    @router.post("/storage/kv/{store}/remove")
+    async def storage_kv_remove(store: str, body: dict):
+        keys = body.get("keys")
+        if not isinstance(keys, list):
+            raise HTTPException(400, "缺少要删除的记录键")
+        return await run_in_threadpool(workspace_storage.kv_remove_items, store, [str(item) for item in keys if item])
+
+    @router.post("/storage/kv/{store}/clear")
+    async def storage_kv_clear(store: str):
+        return await run_in_threadpool(workspace_storage.kv_clear, store)
+
+    @router.post("/storage/kv/{store}/replace")
+    async def storage_kv_replace(store: str, body: dict):
+        items = body.get("items")
+        if not isinstance(items, dict):
+            raise HTTPException(400, "缺少有效的记录映射")
+        return await run_in_threadpool(workspace_storage.kv_replace, store, items)
 
     @router.get("/logs")
     async def logs(type: str = ""):

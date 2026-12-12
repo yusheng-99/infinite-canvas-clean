@@ -12,7 +12,7 @@
   <a href="https://reactrouter.com/"><img src="https://img.shields.io/badge/React_Router-7-ca4245?style=flat-square&logo=reactrouter&logoColor=white" alt="React Router"></a>
 </p>
 
-一个本地 AI 创作画布。既可以在画布内管理 GPT、Codex 和 Adobe Firefly 账号，也可以继续使用自己的外部 API 渠道，完成文本、图片和视频创作。
+一个本地 AI 创作画布。可以在画布内管理 GPT 和 Codex 账号，也可以继续使用自己的外部 API 渠道，完成文本、图片和视频创作。
 
 本项目基于 [basketikun/infinite-canvas](https://github.com/basketikun/infinite-canvas) 精简而来，内置生成后端复用 [chatgpt2api](https://github.com/basketikun/chatgpt2api) 的账号池和上游请求能力，仅供画布使用。
 
@@ -25,7 +25,7 @@
 
 - 无限画布：多画布项目，节点拖拽缩放、连线、框选、小地图、撤销重做、快捷键、导入导出 JSON。
 - 三类节点：图片节点、文本节点、生成配置节点；生成配置节点可读取上游内容，批量出图或出文。
-- AI 生成：使用内置 GPT、Codex、Adobe 账号或浏览器直连外部 API，支持文生图、参考图编辑、文本问答与视频生成。
+- AI 生成：内置 GPT、Codex 支持文生图、参考图编辑和文本问答；浏览器直连外部 API 还可用于视频生成。
 - 图片处理：裁剪、多角度变换、替换、下载、生成失败重试，结果都能落回画布。
 - 生成图库：汇总生图工作台记录和所有画布里的 AI 生成图片，可按来源筛选、搜索、连续预览，一键收藏到画廊。
 - 我的素材 / 画廊：本地管理图片、视频和文本素材，随时插回画布或工作台。
@@ -42,7 +42,7 @@ python start.py
 
 Windows 也可双击 `start.bat`。打开原来使用的 `http://localhost:3000`；终端按 Ctrl+C，或另开终端运行 `python start.py --stop`（Windows 可双击 `stop.bat`），停止统一启动的服务。
 
-在右上角“配置与用户偏好 → 内置反代”管理账号。导入账号或使用 Adobe 凭据助手后，在相应的内置渠道选择模型；外部渠道仍在原来的“渠道”中配置。
+在右上角“配置与用户偏好 → 内置反代”导入和管理 GPT、Codex 账号，然后选择对应的内置模型。外部渠道仍在原来的“渠道”中配置。
 
 Docker 完整运行：
 
@@ -71,7 +71,7 @@ python scripts/import-legacy.py --from "C:\Users\Ethan\Desktop\chatgpt2api"
 ## 技术栈
 
 - 前端：Vite、React、React Router、TypeScript、Ant Design、Zustand、localforage。
-- 内置后端：Python、FastAPI，复用 GPT / Codex / Firefly 账号池与协议。
+- 内置后端：Python、FastAPI，复用 GPT / Codex 账号池与协议。
 - 部署：Docker Compose 管理页面和后端，默认本地访问。
 
 ## New API 自动配置

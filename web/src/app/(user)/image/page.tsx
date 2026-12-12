@@ -1,23 +1,20 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, ImagePlus, LoaderCircle, PenLine, Plus, SlidersHorizontal, Sparkles, Trash2, Upload, LayoutGrid } from "lucide-react";
+import { ArrowLeft, ArrowRight, ClipboardPaste, Download, FolderPlus, LayoutGrid, LoaderCircle, PenLine, Trash2, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
-import { App, Button, Checkbox, Drawer, Empty, Image, Input, Modal, Tag, Tooltip, Typography } from "antd";
-import localforage from "localforage";
+import { App, Button, Image, Tooltip, Typography } from "antd";
 import { saveAs } from "file-saver";
 
-import { ImageSettingsPanel } from "@/components/image-settings-panel";
+import { createLocalKvStore } from "@/lib/local-storage-client";
 import { ImagePreviewModal } from "@/components/image-preview-modal";
 import { ImageThumbnail } from "@/components/image-thumbnail";
 import { useImageThumbnail } from "@/hooks/use-image-thumbnail";
-import { ModelPicker } from "@/components/model-picker";
-import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
-import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
-import { canvasThemes } from "@/lib/canvas-theme";
+import { useDraftField, usePromptDraft } from "@/stores/use-studio-draft";
+import { GenerationWorkspace } from "../generation-workspace";
+import { GenerationHistory } from "../generation-history";
+import type { InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
-import { modelOptionLabel, resolveModelChannel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
-import { useThemeStore } from "@/stores/use-theme-store";
+import { resolveModelChannel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { nanoid } from "nanoid";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { playImageSuccessSound } from "@/lib/image-success-sound";
@@ -71,15 +68,12 @@ type GenerationLog = {
 
 type GenerationLogConfig = Pick<AiConfig, "model" | "imageModel" | "quality" | "size" | "imageResolution" | "count">;
 
-type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
-
 const LOG_STORE_KEY = "infinite-canvas:image_generation_logs";
 const RESULT_ACTION_BUTTON_CLASS = "min-w-0 px-1.5 [&_.ant-btn-icon]:shrink-0 [&>span:last-child]:min-w-0 [&>span:last-child]:truncate";
-const logStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
+const logStore = createLocalKvStore("image_generation_logs");
 
 export default function ImagePage() {
     const { message } = App.useApp();
-    const location = useLocation();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const dragDepthRef = useRef(0);
     const resumingLogsRef = useRef(new Set<string>());
@@ -90,26 +84,18 @@ export default function ImagePage() {
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const addAsset = useAssetStore((state) => state.addAsset);
     const addGalleryItem = useGalleryStore((state) => state.addItem);
-    const [prompt, setPrompt] = useState("");
-    const [references, setReferences] = useState<ReferenceImage[]>([]);
+    const { prompt, setPrompt, replacePrompt } = usePromptDraft("image");
+    const [references, setReferences] = useDraftField("imageRefs");
     const [results, setResults] = useState<GenerationResult[]>([]);
     const [previewResultId, setPreviewResultId] = useState<string | null>(null);
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const [running, setRunning] = useState(false);
-    const [logsOpen, setLogsOpen] = useState(false);
-    const [historyPinned, setHistoryPinned] = useState(true);
-    const [settingsOpen, setSettingsOpen] = useState(false);
-    const [assetPickerOpen, setAssetPickerOpen] = useState(false);
-    const [promptDialogOpen, setPromptDialogOpen] = useState(false);
     const [startedAt, setStartedAt] = useState(0);
     const [elapsedMs, setElapsedMs] = useState(0);
-    const [selectedLogIds, setSelectedLogIds] = useState<string[]>([]);
     const [previewLog, setPreviewLog] = useState<GenerationLog | null>(null);
-    const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [isReferenceDragActive, setIsReferenceDragActive] = useState(false);
 
     const model = effectiveConfig.imageModel || effectiveConfig.model;
-    const canGenerate = Boolean(prompt.trim());
     const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
     const previewResult = results.find((result) => result.id === previewResultId);
     const previewImage = previewResult?.preview || previewResult?.image?.dataUrl;
@@ -128,11 +114,6 @@ export default function ImagePage() {
             items.filter((log) => log.status === "生成中" && log.tasks).forEach((log) => void resumeImageLog(log));
         });
     }, []);
-
-    useEffect(() => {
-        const incomingPrompt = (location.state as { prompt?: string } | null)?.prompt;
-        if (incomingPrompt) setPrompt(incomingPrompt);
-    }, [location.state]);
 
     const addReferences = async (files?: FileList | null) => {
         const imageFiles = Array.from(files || []).filter((file) => file.type.startsWith("image/"));
@@ -267,14 +248,13 @@ export default function ImagePage() {
 
     const insertPickedAsset = async (payload: InsertAssetPayload) => {
         if (payload.kind === "text") {
-            setPrompt(payload.content);
+            replacePrompt(payload.content);
         } else if (payload.kind === "image") {
             const stored = await uploadImage(payload.dataUrl);
             setReferences((value) => [...value, { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey }]);
         } else {
             message.warning("生图工作台只能使用文本或图片素材");
         }
-        setAssetPickerOpen(false);
     };
 
     const createSession = () => {
@@ -283,19 +263,16 @@ export default function ImagePage() {
         setResults([]);
         setElapsedMs(0);
         setStartedAt(0);
-        setSelectedLogIds([]);
         setPreviewLog(null);
     };
 
-    const deleteSelectedLogs = () => {
+    const deleteSelectedLogs = (selectedLogIds: string[]) => {
         const imageKeys = logs.filter((log) => selectedLogIds.includes(log.id)).flatMap((log) => log.images.map((image) => image.storageKey).filter((key): key is string => Boolean(key)));
         void Promise.all([deleteStoredImages(imageKeys), ...selectedLogIds.map((id) => logStore.removeItem(id))]).then(refreshLogs);
         if (previewLog && selectedLogIds.includes(previewLog.id)) {
             setPreviewLog(null);
             setResults([]);
         }
-        setSelectedLogIds([]);
-        setDeleteConfirmOpen(false);
     };
 
     const saveLog = async (log: GenerationLog) => {
@@ -307,7 +284,6 @@ export default function ImagePage() {
 
     const previewGenerationLog = async (log: GenerationLog) => {
         setPreviewLog(log);
-        setLogsOpen(false);
         setPrompt(log.prompt);
         setReferences(log.references || []);
         if (log.config.imageModel || log.model) updateConfig("imageModel", log.config.imageModel || log.model);
@@ -399,165 +375,100 @@ export default function ImagePage() {
     };
 
     return (
-        <div className="workspace-shell">
-            <main className={`grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 sm:p-4 lg:overflow-hidden ${historyPinned ? "xl:grid-cols-[minmax(360px,420px)_minmax(0,1fr)_280px]" : "lg:grid-cols-[minmax(360px,420px)_minmax(0,1fr)]"}`}>
-                <section className="contents lg:grid lg:min-h-0 lg:grid-cols-[minmax(360px,420px)_minmax(0,1fr)] lg:gap-3 lg:overflow-hidden xl:contents">
-                    <div className="workspace-panel flex flex-col overflow-hidden lg:min-h-0">
-                        <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto p-5">
-                        <div>
-                            <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0">
-                                    <p className="page-eyebrow mb-1.5">IMAGE STUDIO</p>
-                                    <h1 className="whitespace-nowrap text-xl font-semibold tracking-tight text-foreground sm:text-2xl">生图工作台</h1>
-                                </div>
-                                <div className="flex shrink-0 gap-1.5">
-                                    <Button className="xl:hidden" icon={<History className="size-4" />} onClick={() => setLogsOpen(true)}>记录</Button>
-                                    <Button className="hidden xl:inline-flex" type={historyPinned ? "default" : "text"} icon={<History className="size-4" />} onClick={() => setHistoryPinned((v) => !v)}>
-                                        {historyPinned ? "收起记录" : "记录"}
+        <>
+            <GenerationWorkspace
+                kind="image"
+                onPasteImages={addReferences}
+                onInsert={insertPickedAsset}
+                onGenerate={() => void generate()}
+                running={running}
+                elapsedMs={elapsedMs}
+                history={(close) => (
+                    <GenerationHistory
+                        logs={logs}
+                        activeId={previewLog?.id}
+                        onCreate={() => { createSession(); close(); }}
+                        onDelete={deleteSelectedLogs}
+                        onPreview={(log) => { void previewGenerationLog(log); close(); }}
+                    />
+                )}
+                references={
+                    <>
+                        <div className="min-w-0">
+                            <div className="mb-2 flex items-center justify-between gap-3">
+                                <span className="text-sm font-semibold text-foreground">参考图</span>
+                                <div className="flex gap-2">
+                                    <Button size="small" type="text" icon={<ClipboardPaste className="size-3.5" />} onClick={() => void addReferencesFromClipboard()}>
+                                        剪切板
                                     </Button>
-                                    <div className="lg:hidden"><Button icon={<SlidersHorizontal className="size-4" />} onClick={() => setSettingsOpen(true)}>参数</Button></div>
+                                    <Button size="small" type="text" icon={<Upload className="size-3.5" />} onClick={() => fileInputRef.current?.click()}>
+                                        上传
+                                    </Button>
                                 </div>
                             </div>
-                        </div>
-
-                        <div className="mt-5 space-y-5">
-                            <div>
-                                <div className="mb-2 flex items-center justify-between gap-3">
-                                    <span className="text-sm font-semibold text-foreground">提示词</span>
-                                    <div className="flex gap-2">
-                                        <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={() => setPromptDialogOpen(true)}>提示词广场</Button>
-                                        <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => setAssetPickerOpen(true)}>
-                                            我的素材
-                                        </Button>
+                            <div
+                                className={`hover-scrollbar hover-scrollbar-hint flex min-h-20 w-full min-w-0 max-w-full gap-2 overflow-x-auto overflow-y-hidden rounded-xl border border-dashed p-2 overscroll-x-contain transition-colors ${isReferenceDragActive ? "border-primary bg-primary/5" : "border-border bg-background/65"}`}
+                                onDragEnter={(event) => {
+                                    event.preventDefault();
+                                    dragDepthRef.current += 1;
+                                    if (event.dataTransfer.types.includes("Files")) setIsReferenceDragActive(true);
+                                }}
+                                onDragOver={(event) => {
+                                    event.preventDefault();
+                                    event.dataTransfer.dropEffect = "copy";
+                                }}
+                                onDragLeave={(event) => {
+                                    event.preventDefault();
+                                    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+                                    if (!dragDepthRef.current) setIsReferenceDragActive(false);
+                                }}
+                                onDrop={(event) => {
+                                    event.preventDefault();
+                                    dragDepthRef.current = 0;
+                                    setIsReferenceDragActive(false);
+                                    void addReferences(event.dataTransfer.files);
+                                }}
+                                onWheel={(event) => {
+                                    if (event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return;
+                                    event.preventDefault();
+                                    event.currentTarget.scrollLeft += event.deltaY;
+                                }}
+                            >
+                                {references.map((item, index) => (
+                                    <div key={item.id} className="group relative size-20 shrink-0 overflow-hidden rounded-md border border-border">
+                                        <ImageThumbnail src={item.dataUrl} storageKey={item.storageKey} alt={item.name} className="size-full object-cover" />
+                                        <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{imageReferenceLabel(index)}</span>
+                                        <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => setReferences((value) => moveListItem(value, index, offset))} />
+                                        <button
+                                            type="button"
+                                            className="absolute right-1 top-1 flex size-6 items-center justify-center rounded bg-black/60 text-white focus-visible:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0"
+                                            onClick={() => setReferences((value) => value.filter((ref) => ref.id !== item.id))}
+                                            aria-label="移除参考图"
+                                        >
+                                            <Trash2 className="size-3.5" />
+                                        </button>
                                     </div>
-                                </div>
-                                <Input.TextArea value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={5} placeholder="描述画面主体、风格、构图、光线和用途" />
-                            </div>
-
-                            <div className="min-w-0">
-                                <div className="mb-2 flex items-center justify-between gap-3">
-                                    <span className="text-sm font-semibold text-foreground">参考图</span>
-                                    <div className="flex gap-2">
-                                        <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={() => void addReferencesFromClipboard()}>
-                                            剪切板
-                                        </Button>
-                                        <Button size="small" icon={<Upload className="size-3.5" />} onClick={() => fileInputRef.current?.click()}>
-                                            上传
-                                        </Button>
-                                    </div>
-                                </div>
-                                <div
-                                    className={`hover-scrollbar hover-scrollbar-hint flex min-h-24 w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-lg border border-dashed p-2 pb-3 overscroll-x-contain transition-colors ${isReferenceDragActive ? "border-primary bg-primary/5" : "border-border bg-secondary/35"}`}
-                                    onDragEnter={(event) => {
-                                        event.preventDefault();
-                                        dragDepthRef.current += 1;
-                                        if (event.dataTransfer.types.includes("Files")) setIsReferenceDragActive(true);
-                                    }}
-                                    onDragOver={(event) => {
-                                        event.preventDefault();
-                                        event.dataTransfer.dropEffect = "copy";
-                                    }}
-                                    onDragLeave={(event) => {
-                                        event.preventDefault();
-                                        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-                                        if (!dragDepthRef.current) setIsReferenceDragActive(false);
-                                    }}
-                                    onDrop={(event) => {
-                                        event.preventDefault();
-                                        dragDepthRef.current = 0;
-                                        setIsReferenceDragActive(false);
-                                        void addReferences(event.dataTransfer.files);
-                                    }}
-                                    onWheel={(event) => {
-                                        if (event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return;
-                                        event.preventDefault();
-                                        event.currentTarget.scrollLeft += event.deltaY;
-                                    }}
-                                >
-                                    {references.map((item, index) => (
-                                        <div key={item.id} className="group relative size-20 shrink-0 overflow-hidden rounded-md border border-border">
-                                            <ImageThumbnail src={item.dataUrl} storageKey={item.storageKey} alt={item.name} className="size-full object-cover" />
-                                            <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{imageReferenceLabel(index)}</span>
-                                            <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => setReferences((value) => moveListItem(value, index, offset))} />
-                                            <button
-                                                type="button"
-                                                className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex"
-                                                onClick={() => setReferences((value) => value.filter((ref) => ref.id !== item.id))}
-                                                aria-label="移除参考图"
-                                            >
-                                                <Trash2 className="size-3.5" />
-                                            </button>
-                                        </div>
-                                    ))}
-                                    {!references.length ? <div className="flex min-w-full items-center justify-center text-xs text-muted-foreground">{isReferenceDragActive ? "松开即可添加参考图" : "暂无参考图，可将图片拖到这里"}</div> : null}
-                                </div>
-                            </div>
-
-                            <div className="flex items-center justify-between rounded-lg border border-border bg-secondary/50 px-3 py-2 text-sm sm:hidden">
-                                <span className="truncate text-muted-foreground">
-                                    {modelOptionLabel(effectiveConfig, model)} · {effectiveConfig.size} · {effectiveConfig.quality}
-                                </span>
-                                <Button size="small" type="text" icon={<SlidersHorizontal className="size-4" />} onClick={() => setSettingsOpen(true)}>
-                                    调整
-                                </Button>
-                            </div>
-
-                            <div className="hidden gap-4 sm:grid sm:grid-cols-2">
-                                <GenerationSettings config={effectiveConfig} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
+                                ))}
+                                {!references.length ? <button type="button" className="min-w-full rounded-lg text-xs text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground" onClick={() => fileInputRef.current?.click()}>{isReferenceDragActive ? "松开即可添加参考图" : "点击或拖入参考图，也可在提示词框粘贴"}</button> : null}
                             </div>
                         </div>
-
-                        </div>
-                        <div className="shrink-0 border-t border-border bg-card p-3.5">
-                            <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} loading={running} disabled={!canGenerate || running} onClick={() => void generate()}>
-                                开始生成
-                            </Button>
-                        </div>
-                    </div>
-
-                    <div className="workspace-panel thin-scrollbar flex flex-col p-5 lg:min-h-0 lg:overflow-y-auto">
-                        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-3">
-                            <div className="flex items-center gap-2.5">
-                                <h2 className="text-base font-semibold text-foreground">生成结果</h2>
-                                <span className="rounded bg-secondary px-2 py-0.5 font-mono text-[11px] text-muted-foreground">{modelOptionLabel(effectiveConfig, model)}</span>
-                            </div>
-                            {running ? <Tag color="processing" className="m-0 font-mono tabular-nums">生成中 {formatDuration(elapsedMs)}</Tag> : null}
-                        </div>
-                        {results.length ? (
-                            <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
-                                {results.map((result, index) =>
-                                    result.status === "success" && result.image ? (
-                                        <ResultImageCard key={result.id} image={result.image} index={index} onEdit={addResultToReferences} onDownload={downloadImage} onSaveAsset={saveResultToAssets} onSaveGallery={saveResultToGallery} />
-                                    ) : result.status === "failed" ? (
-                                        <FailedImageCard key={result.id} error={result.error || "生成失败"} preview={result.preview} onPreview={() => setPreviewResultId(result.id)} onRetry={() => retryResult(index)} />
-                                    ) : (
-                                        <PendingImageCard key={result.id} preview={result.preview} onPreview={() => setPreviewResultId(result.id)} />
-                                    ),
-                                )}
-                            </div>
-                        ) : (
-                            <div className="flex min-h-[320px] flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-secondary/35 text-center">
-                                <ImagePlus className="mb-3 size-10 text-muted-foreground/60" />
-                                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有生成图片" />
-                            </div>
+                    </>
+                }
+            >
+                {results.length ? (
+                    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,230px),1fr))] gap-4">
+                        {results.map((result, index) =>
+                            result.status === "success" && result.image ? (
+                                <ResultImageCard key={result.id} image={result.image} index={index} onEdit={addResultToReferences} onDownload={downloadImage} onSaveAsset={saveResultToAssets} onSaveGallery={saveResultToGallery} />
+                            ) : result.status === "failed" ? (
+                                <FailedImageCard key={result.id} error={result.error || "生成失败"} preview={result.preview} onPreview={() => setPreviewResultId(result.id)} onRetry={() => retryResult(index)} />
+                            ) : (
+                                <PendingImageCard key={result.id} preview={result.preview} onPreview={() => setPreviewResultId(result.id)} />
+                            ),
                         )}
                     </div>
-                </section>
-
-                {historyPinned ? (
-                    <aside className="workspace-panel thin-scrollbar hidden min-h-0 overflow-y-auto p-4 xl:block">
-                        <LogPanel
-                            logs={logs}
-                            selectedLogIds={selectedLogIds}
-                            activeLogId={previewLog?.id}
-                            onSelectedLogIdsChange={setSelectedLogIds}
-                            onCreateSession={createSession}
-                            onDeleteSelected={() => setDeleteConfirmOpen(true)}
-                            onPreviewLog={(log) => void previewGenerationLog(log)}
-                        />
-                    </aside>
                 ) : null}
-            </main>
+            </GenerationWorkspace>
             <input
                 ref={fileInputRef}
                 type="file"
@@ -569,44 +480,7 @@ export default function ImagePage() {
                     event.target.value = "";
                 }}
             />
-            <Drawer title="生成记录" placement="bottom" size="large" open={logsOpen} onClose={() => setLogsOpen(false)}>
-                <LogPanel
-                    logs={logs}
-                    selectedLogIds={selectedLogIds}
-                    activeLogId={previewLog?.id}
-                    onSelectedLogIdsChange={setSelectedLogIds}
-                    onCreateSession={createSession}
-                    onDeleteSelected={() => setDeleteConfirmOpen(true)}
-                    onPreviewLog={(log) => void previewGenerationLog(log)}
-                />
-            </Drawer>
-            <Drawer title="参数" placement="bottom" size="82vh" open={settingsOpen} onClose={() => setSettingsOpen(false)}>
-                <div className="grid grid-cols-2 gap-3 pb-4">
-                    <GenerationSettings config={effectiveConfig} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
-                </div>
-            </Drawer>
-            <AssetPickerModal open={assetPickerOpen} defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
             <ImagePreviewModal open={Boolean(previewImage)} src={previewImage} title="生成预览" onClose={() => setPreviewResultId(null)} />
-            <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
-            <Modal title="删除生成记录" open={deleteConfirmOpen} onCancel={() => setDeleteConfirmOpen(false)} onOk={deleteSelectedLogs} okText="删除" okButtonProps={{ danger: true }} cancelText="取消">
-                确定删除选中的 {selectedLogIds.length} 条生成记录吗？
-            </Modal>
-        </div>
-    );
-}
-
-function GenerationSettings({ config, model, updateConfig, openConfigDialog }: { config: AiConfig; model: string; updateConfig: UpdateAiConfig; openConfigDialog: (shouldPromptContinue?: boolean) => void }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
-
-    return (
-        <>
-            <label className="col-span-2 block min-w-0 sm:col-span-1">
-                <span className="mb-1.5 block text-sm font-semibold sm:mb-2 sm:text-base">模型</span>
-                <ModelPicker config={config} value={model} onChange={(value) => updateConfig("imageModel", value)} capability="image" fullWidth onMissingConfig={() => openConfigDialog(false)} />
-            </label>
-            <div className="col-span-2">
-                <ImageSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="space-y-4" maxCount={10} />
-            </div>
         </>
     );
 }
@@ -629,9 +503,9 @@ function ResultImageCard({
     const thumbnail = useImageThumbnail(image.storageKey, image.dataUrl);
     return (
         <div className="studio-card-hover overflow-hidden">
-            <Image src={thumbnail} preview={{ src: image.dataUrl }} alt={`生成结果 ${index + 1}`} className="aspect-square object-cover" />
+            <Image width="100%" src={thumbnail} preview={{ src: image.dataUrl }} alt={`生成结果 ${index + 1}`} className="max-h-[60vh] bg-secondary/50 object-contain" />
             <div className="space-y-2 border-t border-border px-3 py-2.5">
-                <div className="flex min-w-0 gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground tabular-nums">
+                <div className="flex min-w-0 flex-wrap gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground tabular-nums">
                     <span>
                         {image.width}x{image.height}
                     </span>
@@ -671,7 +545,7 @@ function PendingImageCard({ preview, onPreview }: { preview?: string; onPreview:
             <div
                 className="absolute inset-0 opacity-60"
                 style={{
-                    backgroundImage: "radial-gradient(circle, rgba(120,113,108,0.35) 1.4px, transparent 1.6px)",
+                    backgroundImage: "radial-gradient(circle, var(--border) 1.4px, transparent 1.6px)",
                     backgroundSize: "16px 16px",
                 }}
             />
@@ -707,111 +581,6 @@ function FailedImageCard({ error, preview, onPreview, onRetry }: { error: string
 
 function updateResultAt(results: GenerationResult[], index: number, next: Partial<GenerationResult>) {
     return results.map((item, itemIndex) => (itemIndex === index ? { ...item, ...next } : item));
-}
-
-function LogPanel({
-    logs,
-    selectedLogIds,
-    activeLogId,
-    onSelectedLogIdsChange,
-    onCreateSession,
-    onDeleteSelected,
-    onPreviewLog,
-}: {
-    logs: GenerationLog[];
-    selectedLogIds: string[];
-    activeLogId?: string;
-    onSelectedLogIdsChange: (ids: string[]) => void;
-    onCreateSession: () => void;
-    onDeleteSelected: () => void;
-    onPreviewLog: (log: GenerationLog) => void;
-}) {
-    const allSelected = Boolean(logs.length) && selectedLogIds.length === logs.length;
-    const toggleAll = () => onSelectedLogIdsChange(allSelected ? [] : logs.map((log) => log.id));
-
-    return (
-        <>
-            <div className="mb-3 flex items-center justify-between gap-3">
-                <div>
-                    <h2 className="text-base font-semibold">生成记录</h2>
-                </div>
-                <Tag className="m-0">{logs.length}</Tag>
-            </div>
-            <div className="mb-4 flex flex-wrap gap-2">
-                <Button size="small" icon={<Plus className="size-3.5" />} onClick={onCreateSession}>
-                    新建
-                </Button>
-                <Button size="small" icon={<CheckSquare className="size-3.5" />} disabled={!logs.length} onClick={toggleAll}>
-                    {allSelected ? "取消" : "全选"}
-                </Button>
-                <Button size="small" danger icon={<Trash2 className="size-3.5" />} disabled={!selectedLogIds.length} onClick={onDeleteSelected}>
-                    删除
-                </Button>
-            </div>
-            <div className="content-fade-in space-y-3">
-                {logs.map((log) => (
-                    <LogCard
-                        key={log.id}
-                        log={log}
-                        selected={selectedLogIds.includes(log.id)}
-                        active={activeLogId === log.id}
-                        onSelectedChange={(checked) => onSelectedLogIdsChange(checked ? [...selectedLogIds, log.id] : selectedLogIds.filter((id) => id !== log.id))}
-                        onClick={() => onPreviewLog(log)}
-                    />
-                ))}
-                {!logs.length ? <div className="flex min-h-48 items-center justify-center rounded-xl border border-dashed border-border bg-secondary/25 text-center text-xs text-muted-foreground">暂无生成记录</div> : null}
-            </div>
-        </>
-    );
-}
-
-function LogCard({ log, selected, active, onSelectedChange, onClick }: { log: GenerationLog; selected: boolean; active: boolean; onSelectedChange: (checked: boolean) => void; onClick: () => void }) {
-    const thumbnails = (log.thumbnails || []).filter(Boolean).slice(0, 4);
-
-    return (
-        <button
-            type="button"
-            className={`block w-full rounded-lg border p-2.5 text-left transition ${active ? "border-primary bg-accent/70" : "border-border bg-background/60 hover:bg-secondary/70"}`}
-            onClick={onClick}
-        >
-            <div className="grid grid-cols-[minmax(128px,1fr)_auto] gap-2">
-                <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-2">
-                    <Checkbox className="mt-0.5" checked={selected} onClick={(event) => event.stopPropagation()} onChange={(event) => onSelectedChange(event.target.checked)} />
-                    <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold leading-5">{log.title}</div>
-                        {thumbnails.length ? (
-                            <div className="mt-2 flex gap-1 overflow-hidden">
-                                {thumbnails.map((image, index) => (
-                                    <ImageThumbnail key={`${log.id}-${index}`} src={image} storageKey={log.images[index]?.storageKey} alt="" className="size-8 shrink-0 rounded-md object-cover" loading="lazy" decoding="async" />
-                                ))}
-                            </div>
-                        ) : null}
-                    </div>
-                </div>
-                <div className="grid justify-items-end gap-2">
-                    <div className="flex gap-1">
-                        <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none" color="blue">
-                            成功 {log.successCount ?? log.imageCount}
-                        </Tag>
-                        {log.failCount ? (
-                            <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none" color="red">
-                                失败 {log.failCount}
-                            </Tag>
-                        ) : null}
-                    </div>
-                    <div className="flex flex-wrap justify-end gap-1">
-                        <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.imageCount} 张</Tag>
-                        <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none" color="green">
-                            {formatDuration(log.durationMs)}
-                        </Tag>
-                    </div>
-                    <div className="flex justify-end">
-                        <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.time}</Tag>
-                    </div>
-                </div>
-            </div>
-        </button>
-    );
 }
 
 async function readStoredLogs() {
