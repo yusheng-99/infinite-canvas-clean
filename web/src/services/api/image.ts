@@ -80,7 +80,16 @@ type GeminiPayload = {
 };
 type GeminiStreamState = { buffer: string; text: string; toolCalls: ResponseToolCall[]; error?: string };
 export type ImageRetryEvent = { retryCount: number; message: string; nextDelayMs: number };
-type RequestOptions = BuiltinImageOptions & { onRetry?: (event: ImageRetryEvent) => void; onPreview?: (dataUrl: string) => void; onRequest?: (request: ImageRequestDetails) => void };
+// 只把渠道明确拒绝的请求标记为可重提；超时、断流与空响应不能据此判定失败。
+export class ImageSubmissionRejected extends Error {
+    status: number;
+    constructor(message: string, status: number) {
+        super(message);
+        this.status = status;
+    }
+}
+
+type RequestOptions = BuiltinImageOptions & { guardSubmission?: boolean; onRetry?: (event: ImageRetryEvent) => void; onPreview?: (dataUrl: string) => void; onRequest?: (request: ImageRequestDetails) => void };
 
 const QUALITY_BASE: Record<string, number> = {
     low: 1024,
@@ -287,7 +296,11 @@ async function requestImageWithRetry<T>(config: AiConfig, action: () => Promise<
             const message = readAxiosError(error, "请求失败");
             const poolQuotaExhaustedError = isImagePoolQuotaExhaustedError(message);
             consecutivePoolExhaustedErrors = poolQuotaExhaustedError ? consecutivePoolExhaustedErrors + 1 : 0;
-            if (isAbortError(error, options) || isNonRetryableImageError(message) || consecutivePoolExhaustedErrors >= 3 || retryCount >= retryLimit) {
+            const status = axios.isAxiosError(error) ? error.response?.status : error instanceof ImageSubmissionRejected ? error.status : undefined;
+            const rejected = status && [400, 401, 403, 413, 415, 422, 429].includes(status);
+            // 工作台只对明确的临时限流沿用重试设置，断流或未知结果不得自动重提。
+            if ((options?.guardSubmission && status !== 429) || isAbortError(error, options) || isNonRetryableImageError(message) || consecutivePoolExhaustedErrors >= 3 || retryCount >= retryLimit) {
+                if (status && rejected && (retryCount === 0 || options?.guardSubmission)) throw new ImageSubmissionRejected(message, status);
                 throw new Error(message);
             }
             retryCount += 1;
@@ -454,10 +467,10 @@ function consumeResponseStreamText(state: ResponseStreamState, text: string, onD
 }
 
 async function requestStreamingResponse(config: AiConfig, body: Record<string, unknown>, onDelta?: (text: string) => void, options?: RequestOptions): Promise<ToolResponseResult> {
-    const response = await fetch(config.builtinSource ? "/api/internal/text" : aiApiUrl(config, "/responses"), {
+    const response = await fetch(aiApiUrl(config, "/responses"), {
         method: "POST",
-        headers: { ...(config.builtinSource ? { "Content-Type": "application/json" } : aiHeaders(config, "application/json")), Accept: "text/event-stream" },
-        body: JSON.stringify({ ...body, stream: true, ...(config.builtinSource ? { source: config.builtinSource } : {}) }),
+        headers: { ...aiHeaders(config, "application/json"), Accept: "text/event-stream" },
+        body: JSON.stringify({ ...body, stream: true }),
         signal: options?.signal,
     });
     if (!response.ok) throw new Error(await readFetchError(response, "请求失败"));
@@ -676,7 +689,7 @@ async function requestImageStream(config: AiConfig, path: string, body: Record<s
         body: form ? body : JSON.stringify(requestBody),
         signal,
     });
-    if (!response.ok) throw new Error(await readFetchError(response, "生图请求失败"));
+    if (!response.ok) throw new ImageSubmissionRejected(await readFetchError(response, "生图请求失败"), response.status);
     if (!response.headers.get("content-type")?.includes("text/event-stream")) return parseImagePayload(await response.json());
     if (!response.body) throw new Error("接口没有返回生图流");
 
@@ -685,7 +698,7 @@ async function requestImageStream(config: AiConfig, path: string, body: Record<s
         onEvent: ({ event, data }) => {
             if (data === "[DONE]") return;
             const payload = JSON.parse(data) as Record<string, unknown>;
-            const type = stringValue(payload.type) || event;
+            const type = stringValue(payload.type) || event || "";
             const error = responseErrorMessage(payload) || (type === "error" ? stringValue(payload.message) || "生图请求失败" : "");
             if (error) throw new Error(error);
             const dataUrl = resolveImageDataUrl(payload);
@@ -827,6 +840,7 @@ async function requestEditImpl(config: AiConfig, prompt: string, references: Ref
 
 export async function requestImageQuestion(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: RequestOptions) {
     const requestConfig = resolveModelRequestConfig(config, config.model || config.textModel);
+    if (requestConfig.builtinSource) throw new Error("Firefly 仅支持图片生成，请选择外部文本渠道");
     try {
         if (requestConfig.apiFormat === "gemini") {
             const answer = (await requestGeminiStreamingResponse(requestConfig, toGeminiBody(requestConfig, messages), onDelta, options)).content || "没有返回内容";
@@ -869,10 +883,7 @@ export async function fetchImageModels(config: Pick<AiConfig, "baseUrl" | "apiKe
 }
 
 export async function fetchChannelModels(channel: ModelChannel) {
-    if (channel.builtinSource) {
-        const source = (await syncBuiltinModels(true)).find((item) => item.source === channel.builtinSource);
-        return source ? [...source.image_models, ...source.video_models, ...source.text_models] : [];
-    }
+    if (channel.builtinSource) return syncBuiltinModels();
     return fetchImageModels({ baseUrl: channel.baseUrl, apiKey: channel.apiKey, apiFormat: channel.apiFormat });
 }
 

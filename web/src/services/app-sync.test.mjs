@@ -10,8 +10,7 @@ registerHooks({ resolve(specifier, context, nextResolve) {
 } });
 
 const { mergeCanvasData } = await import("./app-sync.ts");
-const { useCanvasStore } = await import("../app/(user)/canvas/stores/use-canvas-store.ts");
-useCanvasStore.persist.setOptions({ storage: undefined });
+const { commitCanvasDeletion, useCanvasStore, flushCanvas, createCanvasProjects, loadCanvasIndex } = await import("../app/(user)/canvas/stores/use-canvas-store.ts");
 const project = (id, updatedAt) => ({ id, updatedAt });
 
 test("删除标记双向合并，旧远端项目不会复活，删除后的新修改仍保留", () => {
@@ -25,12 +24,49 @@ test("删除标记双向合并，旧远端项目不会复活，删除后的新�
     assert.equal(edited.deleted.length, 0);
 });
 
-test("画布删除操作保存删除时间并参与持久化", () => {
-    useCanvasStore.getState().replaceProjects([project("remove", "2026-11-05T01:00:00Z")]);
-    useCanvasStore.getState().deleteProjects(["remove"]);
+test("画布删除只提交目标的版本和删除时间，整批确认后才移出列表", async (t) => {
+    const targets = [{ id: "remove", revision: "1" }];
+    useCanvasStore.setState({ projects: [...targets, { id: "kept", revision: "2" }] });
+    const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ saved: true, projects: [] }));
+    await commitCanvasDeletion(targets, () => true);
+    assert.deepEqual(useCanvasStore.getState().projects.map((p) => p.id), ["kept"]);
+    const { changes } = JSON.parse(fetch.mock.calls[0].arguments[1].body);
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].project.id, "remove");
+    assert.ok(Number.isFinite(Date.parse(changes[0].project.deletedAt)));
+    assert.equal(changes[0].expected_revision, "1");
+});
+
+test("清单不可读时不保存空状态，创建前需完成读取", async (t) => {
+    const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ error: { message: "unavailable" } }, { status: 503 }));
+    await loadCanvasIndex();
+    assert.equal(useCanvasStore.getState().hydrated, false);
+    await assert.rejects(createCanvasProjects([{ title: "new" }]));
+    assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("单画布串行保存：前一次写入期间发生的编辑使用新版本，冲突保留草稿", async (t) => {
+    const id = "editing";
+    const calls = [];
+    let acceptFirst;
+    t.mock.method(globalThis, "fetch", async (_url, options) => {
+        if (!options.method) return Response.json({ project: { id, title: "a" }, summary: { id, revision: "1" } });
+        const { changes } = JSON.parse(options.body);
+        calls.push(changes[0]);
+        if (calls.length === 1) await new Promise((resolve) => { acceptFirst = resolve; });
+        if (calls.length === 3) return Response.json({ error: { message: "conflict" } }, { status: 409 });
+        return Response.json({ saved: true, projects: [{ id, revision: String(calls.length + 1) }] });
+    });
     const state = useCanvasStore.getState();
-    assert.equal(state.projects.length, 0);
-    assert.equal(state.deletedProjects[0].id, "remove");
-    assert.ok(Number.isFinite(Date.parse(state.deletedProjects[0].deletedAt)));
-    assert.equal(useCanvasStore.persist.getOptions().partialize(state).deletedProjects, state.deletedProjects);
+    await state.openProject(id, new AbortController().signal);
+    state.updateProject(id, { title: "b" });
+    const writing = flushCanvas(id);
+    state.updateProject(id, { title: "c" });
+    acceptFirst();
+    await writing;
+    assert.deepEqual(calls.map(({ project, expected_revision }) => [project.title, expected_revision]), [["b","1"], ["c","2"]]);
+    state.updateProject(id, { title: "d" });
+    await assert.rejects(flushCanvas(id));
+    assert.equal(useCanvasStore.getState().saves[id], "conflict");
+    assert.equal(useCanvasStore.getState().opened.title, "d");
 });

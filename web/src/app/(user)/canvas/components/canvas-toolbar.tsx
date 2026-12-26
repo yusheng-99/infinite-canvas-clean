@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Button, Dropdown, Popover, Segmented, Switch, Tooltip } from "antd";
-import { CircleDot, FolderOpen, FolderPlus, Grid2x2, Group, Hand, Image as ImageIcon, MousePointer2, Music2, Palette, Plus, Redo2, Sparkles, Square, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
+import { Columns2, CircleDot, Ellipsis, FolderOpen, FolderPlus, Grid2x2, Group, Hand, Image as ImageIcon, MousePointer2, Music2, Palette, Plus, Redo2, Sparkles, Square, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
 
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -22,6 +22,7 @@ export function CanvasToolbar({
     onAddConfig,
     onAddGroup,
     onGroupSelection,
+    onCompare,
     onUndo,
     onRedo,
     onUpload,
@@ -49,6 +50,7 @@ export function CanvasToolbar({
     onAddConfig: () => void;
     onAddGroup: () => void;
     onGroupSelection: () => void;
+    onCompare?: () => void;
     onUndo: () => void;
     onRedo: () => void;
     onUpload: () => void;
@@ -138,30 +140,55 @@ export function CanvasToolbar({
                 <Tool label="撤销" disabled={!canUndo} onClick={onUndo}><Undo2 className="size-4" /></Tool>
                 <Tool label="重做" disabled={!canRedo} onClick={onRedo}><Redo2 className="size-4" /></Tool>
                 <span className="mx-1 h-5 w-px bg-border" />
-                <div className="hidden items-center gap-0.5 @min-[710px]:flex">
+                <div className="hidden items-center gap-0.5 @min-[720px]:flex">
                     {createTools.map((tool) => (
                         <Tool key={tool.key} label={`添加${tool.label}`} onClick={tool.onClick}>{tool.icon}</Tool>
                     ))}
                 </div>
                 <Dropdown trigger={["click"]} placement="top" menu={{ items: createTools }}>
-                    <button type="button" aria-label="添加节点" className="icon-button bg-primary text-primary-foreground hover:bg-primary/85 hover:text-primary-foreground @min-[710px]:hidden">
+                    <button type="button" aria-label="添加节点" className="icon-button bg-primary text-primary-foreground hover:bg-primary/85 hover:text-primary-foreground @min-[720px]:hidden">
                         <Plus className="size-5" />
                     </button>
                 </Dropdown>
+                {onCompare && <Tool label="对比选中图片" onClick={onCompare}><Columns2 className="size-4" /></Tool>}
                 <Tool label="上传本地素材" onClick={onUpload}><Upload className="size-4" /></Tool>
-                <Tool label="我的素材" onClick={onOpenMyAssets}><FolderOpen className="size-4" /></Tool>
-                <span className="mx-1 h-5 w-px bg-border" />
-                <Popover content={layoutContent} trigger="click" placement="top">
-                    <button type="button" className="icon-button text-current" title="整理布局" aria-label="整理布局"><Grid2x2 className="size-4" /></button>
+                <div className="hidden items-center gap-0.5 @min-[510px]:flex">
+                    <Tool label="我的素材" onClick={onOpenMyAssets}><FolderOpen className="size-4" /></Tool>
+                    <span className="mx-1 h-5 w-px bg-border" />
+                    <Popover content={layoutContent} trigger="click" placement="top">
+                        <button type="button" className="icon-button text-current" title="整理布局" aria-label="整理布局"><Grid2x2 className="size-4" /></button>
+                    </Popover>
+                    <Popover content={appearanceContent} trigger="click" placement="top">
+                        <button type="button" className="icon-button text-current" title="画布外观" aria-label="画布外观"><Palette className="size-4" /></button>
+                    </Popover>
+                    {selectedCount > 1 && <Tool label="选中节点打组" onClick={onGroupSelection}><Group className="size-4" /></Tool>}
+                    <Tool label="存为节点组" disabled={!selectedCount} onClick={onSaveNodeGroup}><FolderPlus className="size-4" /></Tool>
+                    <Tool label={selectedCount ? `删除 ${selectedCount} 个节点` : "删除选中"} disabled={!selectedCount} onClick={onDelete}>
+                        <Trash2 className={selectedCount ? "size-4 text-destructive" : "size-4"} />
+                    </Tool>
+                </div>
+                <Popover
+                    trigger="click"
+                    placement="topRight"
+                    content={
+                        <div data-canvas-no-zoom className="thin-scrollbar grid max-h-[60dvh] w-[min(264px,80vw)] gap-3 overflow-y-auto">
+                            <Button icon={<FolderOpen className="size-4" />} onClick={onOpenMyAssets}>我的素材</Button>
+                            {layoutContent}
+                            {appearanceContent}
+                            {selectedCount > 0 && (
+                                <div className="grid gap-2 border-t border-border pt-3">
+                                    {selectedCount > 1 && <Button onClick={onGroupSelection}>选中节点打组</Button>}
+                                    <Button onClick={onSaveNodeGroup}>存为节点组</Button>
+                                    <Button danger onClick={onDelete}>删除 {selectedCount} 个节点</Button>
+                                </div>
+                            )}
+                        </div>
+                    }
+                >
+                    <button type="button" className="icon-button text-current @min-[510px]:hidden" aria-label="更多画布工具">
+                        <Ellipsis className="size-5" />
+                    </button>
                 </Popover>
-                <Popover content={appearanceContent} trigger="click" placement="top">
-                    <button type="button" className="icon-button text-current" title="画布外观" aria-label="画布外观"><Palette className="size-4" /></button>
-                </Popover>
-                {selectedCount > 1 && <Tool label="选中节点打组" onClick={onGroupSelection}><Group className="size-4" /></Tool>}
-                <Tool label="存为节点组" disabled={!selectedCount} onClick={onSaveNodeGroup}><FolderPlus className="size-4" /></Tool>
-                <Tool label={selectedCount ? `删除 ${selectedCount} 个节点` : "删除选中"} disabled={!selectedCount} onClick={onDelete}>
-                    <Trash2 className={selectedCount ? "size-4 text-destructive" : "size-4"} />
-                </Tool>
             </div>
         </div>
     );

@@ -67,9 +67,11 @@ def _payload_from_fields(fields: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail={"error": "prompt is required"})
     payload = {
         "prompt": prompt,
-        "model": _clean(fields.get("model"), "gpt-image-2"),
+        "model": _clean(fields.get("model")),
+        "source": _clean(fields.get("source")),
         "n": _parse_count(fields.get("n")),
         "size": _clean(fields.get("size")) or None,
+        "resolution": _clean(fields.get("resolution")) or None,
         "quality": _clean(fields.get("quality"), "auto"),
         "response_format": _clean(fields.get("response_format"), "b64_json"),
         "stream": _parse_bool(fields.get("stream")),
@@ -183,7 +185,7 @@ async def parse_image_edit_request(request: Request) -> tuple[dict[str, Any], li
 
     form = await request.form(max_files=11, max_fields=32, max_part_size=MAX_IMAGE_REFERENCE_BYTES)
     fields: dict[str, Any] = {}
-    for key in ("client_task_id", "prompt", "model", "n", "size", "quality", "response_format", "stream"):
+    for key in ("client_task_id", "source", "prompt", "model", "n", "size", "resolution", "quality", "response_format", "stream"):
         value = form.get(key)
         if isinstance(value, str):
             fields[key] = value

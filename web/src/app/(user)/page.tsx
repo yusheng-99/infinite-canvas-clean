@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpLeft, ChevronRight, ImagePlus, Plus, Undo2, Video, X } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
+import { ArrowUpLeft, ChevronsDown, ChevronsUp, ChevronRight, ImagePlus, Plus, Undo2, Video, X } from "lucide-react";
+import { Link } from "react-router-dom";
 
-import { CanvasDeleteProjectsDialog } from "./canvas/components/canvas-delete-projects-dialog";
+import { useCreateCanvas } from "./canvas/use-canvas-projects";
+import { useVisibleCanvasProjects } from "./canvas/stores/use-canvas-ui-store";
 import { CanvasProjectCard } from "./canvas/components/canvas-project-card";
 import { createCanvasNode } from "./canvas/constants";
 import { useCanvasStore } from "./canvas/stores/use-canvas-store";
@@ -12,15 +13,17 @@ import { usePromptDraft } from "@/stores/use-studio-draft";
 import { StudioFlight } from "@/components/studio-art";
 import { ImagePreviewModal } from "@/components/image-preview-modal";
 import { ImageThumbnail } from "@/components/image-thumbnail";
-import { readGeneratedImages, type GeneratedImageItem } from "@/lib/generated-images";
+import { getGeneratedImages, type GeneratedImageItem } from "@/lib/generated-images";
 
 export default function IndexPage() {
-    const navigate = useNavigate();
+    const [hideArtwork, setHideArtwork] = useState(() => localStorage.getItem("studio:compact-home") === "1");
     const page = useRef<HTMLElement>(null);
     const editor = useRef<HTMLTextAreaElement>(null);
-    const projects = useCanvasStore((state) => state.projects);
+    const projects = useVisibleCanvasProjects();
     const hydrated = useCanvasStore((state) => state.hydrated);
-    const createProject = useCanvasStore((state) => state.createProject);
+    const createProject = useCreateCanvas();
+    const compact = hideArtwork && projects.length > 0;
+    const [imagesError, setImagesError] = useState(false);
     const { prompt, setPrompt, replacePrompt, undoPrompt } = usePromptDraft("home");
     const [recentImages, setRecentImages] = useState<GeneratedImageItem[]>([]);
     const [imageCount, setImageCount] = useState(0);
@@ -34,11 +37,12 @@ export default function IndexPage() {
     useEffect(() => {
         if (!hydrated) return;
         let cancelled = false;
-        void readGeneratedImages(projects).then((items) => {
+        void getGeneratedImages(6).then(({ items, total }) => {
             if (cancelled) return;
-            setRecentImages(items.slice(0, 6));
-            setImageCount(items.length);
-        });
+            setRecentImages(items);
+            setImageCount(total);
+            setImagesError(false);
+        }).catch(() => { if (!cancelled) setImagesError(true); });
         return () => { cancelled = true; };
     }, [hydrated, projects]);
 
@@ -48,7 +52,7 @@ export default function IndexPage() {
         const title = content.slice(0, 24) || `无限画布 ${projects.length + 1}`;
         const center = { x: page.current.clientWidth / 2, y: page.current.clientHeight / 2 };
         const nodes = content ? [createCanvasNode(CanvasNodeType.Text, center, { content, status: "success" })] : [];
-        navigate(`/canvas/${createProject(title, nodes)}`);
+        void createProject(title, nodes);
     };
 
     function useExample(value: string) {
@@ -60,21 +64,37 @@ export default function IndexPage() {
     return (
         <main ref={page} className="app-page thin-scrollbar">
             <div className="app-page-container @container flex flex-col gap-7 lg:gap-8">
-                <section className="relative isolate flex min-h-[356px] items-end overflow-hidden rounded-3xl bg-linear-to-b from-[#bae4f1] to-[#fff0d9] px-3 pt-40 pb-4 shadow-[var(--paper-shadow)] dark:from-[#29395f] dark:to-[#525581] @min-[640px]:aspect-[3.45] @min-[640px]:min-h-[278px] @min-[640px]:items-center @min-[640px]:px-[3.8%] @min-[640px]:py-6">
-                    <svg aria-hidden="true" viewBox="0 0 1100 92" preserveAspectRatio="none" className="absolute inset-x-0 bottom-0 -z-10 h-[25%] w-full fill-[#95cfc8] dark:fill-[#454a72]">
-                        <path d="M0 13Q117 63 225 38T435 39T727 66Q870 14 944 44Q1038 48 1100 6V92H0Z" opacity=".5" />
-                        <path d="M0 44Q85 32 213 66T443 59T728 82Q873 65 937 67T1100 30V92H0Z" />
-                    </svg>
-                    <StudioFlight />
-                    <div className="relative w-full @min-[640px]:w-[49%] @min-[640px]:min-w-[298px]">
-                        <h2 className="mb-4 text-center text-[25px] leading-tight font-bold tracking-tight text-[#29293d] dark:text-[#fff8e5] @min-[640px]:mb-5 @min-[640px]:text-left @min-[640px]:text-[clamp(27px,3.1cqw,42px)]">
+                <section className={compact ? "relative pt-8" : "relative isolate flex min-h-[356px] items-end overflow-hidden rounded-3xl bg-linear-to-b from-[#bae4f1] to-[#fff0d9] px-3 pt-40 pb-4 shadow-[var(--paper-shadow)] dark:from-[#29395f] dark:to-[#525581] @min-[640px]:aspect-[3.45] @min-[640px]:min-h-[278px] @min-[640px]:items-center @min-[640px]:px-[3.8%] @min-[640px]:py-6"}>
+                    {projects.length > 0 && (
+                        <button
+                            type="button"
+                            className={`absolute right-3 z-10 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors hover:bg-accent ${compact ? "top-0 text-muted-foreground" : "top-3 bg-card/90 text-foreground"}`}
+                            aria-expanded={!compact}
+                            onClick={() => {
+                                localStorage.setItem("studio:compact-home", compact ? "0" : "1");
+                                setHideArtwork(!compact);
+                            }}
+                        >
+                            {compact ? <ChevronsDown className="size-3.5" /> : <ChevronsUp className="size-3.5" />}
+                            {compact ? "展开插画" : "收起插画"}
+                        </button>
+                    )}
+                    {!compact && <>
+                        <svg aria-hidden="true" viewBox="0 0 1100 92" preserveAspectRatio="none" className="absolute inset-x-0 bottom-0 -z-10 h-[25%] w-full fill-[#95cfc8] dark:fill-[#454a72]">
+                            <path d="M0 13Q117 63 225 38T435 39T727 66Q870 14 944 44Q1038 48 1100 6V92H0Z" opacity=".5" />
+                            <path d="M0 44Q85 32 213 66T443 59T728 82Q873 65 937 67T1100 30V92H0Z" />
+                        </svg>
+                        <StudioFlight />
+                    </>}
+                    <div className={compact ? "w-full" : "relative w-full @min-[640px]:w-[49%] @min-[640px]:min-w-[298px]"}>
+                        {!compact && <h2 className="mb-4 text-center text-[25px] leading-tight font-bold tracking-tight text-[#29293d] dark:text-[#fff8e5] @min-[640px]:mb-5 @min-[640px]:text-left @min-[640px]:text-[clamp(27px,3.1cqw,42px)]">
                             今天，<span className="relative">
                                 画点
                                 <svg aria-hidden="true" viewBox="0 0 108 15" className="absolute -right-[5%] -bottom-[.17em] w-[110%] fill-[#f67547] dark:fill-[#ffce69]">
                                     <path d="M2 9C19 2 72 -3 104 4Q110 6 103 8Q57 6 6 14Q-2 14 2 9Z" />
                                 </svg>
                             </span>什么？
-                        </h2>
+                        </h2>}
                         <div className="rounded-2xl border border-card/70 bg-card/95 p-2.5 shadow-[0_5px_0_#22204814,0_12px_30px_#2220480f] transition-colors focus-within:border-primary @min-[760px]:p-3.5">
                             <div className="flex items-start gap-1">
                                 <textarea
@@ -131,7 +151,8 @@ export default function IndexPage() {
                     </section>
                 )}
 
-                {recentImages.length > 0 && (
+                {imagesError && <p role="status" className="text-sm text-muted-foreground">最近生成暂时无法读取</p>}
+                {recentImages.length > 0 && !imagesError && (
                     <section className="content-fade-in space-y-4">
                         <div className="section-heading">
                             <h2>最近生成</h2>
@@ -176,7 +197,6 @@ export default function IndexPage() {
                     </div>
                 </section>
             </div>
-            <CanvasDeleteProjectsDialog />
             <ImagePreviewModal
                 open={Boolean(preview)}
                 src={preview?.url}

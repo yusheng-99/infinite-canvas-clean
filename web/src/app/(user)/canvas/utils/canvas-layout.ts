@@ -338,3 +338,36 @@ function layoutGraphComponent(nodes: CanvasNodeData[], edges: GraphEdge[], batch
 function byPosition(a: CanvasNodeData, b: CanvasNodeData) {
     return a.position.y - b.position.y || a.position.x - b.position.x;
 }
+
+export function findGeneratedNodeSlot(sourceId: string, fallback: Position, size: { width: number; height: number }, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const outputIds = new Set(connections.filter((connection) => connection.fromNodeId === sourceId).map((connection) => connection.toNodeId));
+    const outputRoots = nodes.filter((node) => outputIds.has(node.id) && !node.metadata?.batchRootId);
+    const columns: { x: number; bottom: number }[] = [];
+    [...outputRoots].sort((a, b) => a.position.x - b.position.x).forEach((node) => {
+        const bounds = nodeGroupBounds(node, nodes);
+        const column = columns.find((item) => Math.abs(item.x - bounds.left) <= 64);
+        if (column) column.bottom = Math.max(column.bottom, bounds.bottom);
+        else columns.push({ x: bounds.left, bottom: bounds.bottom });
+    });
+    const column = columns.sort((a, b) => a.bottom - b.bottom || a.x - b.x)[0];
+    const x = column?.x ?? fallback.x;
+    let y = column ? Math.max(fallback.y, column.bottom + 48) : fallback.y;
+    const obstacles = nodes.filter((node) => node.id !== sourceId && !node.metadata?.batchRootId).map((node) => nodeGroupBounds(node, nodes));
+    for (let attempt = 0; attempt <= obstacles.length; attempt += 1) {
+        const overlapping = obstacles.filter((bounds) => x < bounds.right + 36 && x + size.width + 36 > bounds.left && y < bounds.bottom + 48 && y + size.height + 48 > bounds.top);
+        if (!overlapping.length) break;
+        y = Math.max(...overlapping.map((bounds) => bounds.bottom)) + 48;
+    }
+    return { x, y };
+}
+
+function nodeGroupBounds(node: CanvasNodeData, nodes: CanvasNodeData[]) {
+    const childIds = new Set(node.metadata?.batchChildIds || []);
+    const members = [node, ...nodes.filter((item) => childIds.has(item.id))].map(canvasNodeLayoutBounds);
+    return {
+        left: Math.min(...members.map((item) => item.left)),
+        top: Math.min(...members.map((item) => item.top)),
+        right: Math.max(...members.map((item) => item.right)),
+        bottom: Math.max(...members.map((item) => item.bottom)),
+    };
+}

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { Button, Empty, Input, Modal, Pagination, Popconfirm, Space, Tag, Typography } from "antd";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { App, Button, Empty, Input, Modal, Pagination, Popconfirm, Space, Tag, Typography } from "antd";
 import { Eye, PencilLine, Plus, Search, Trash2 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -19,14 +19,27 @@ type Props = {
     open: boolean;
     defaultTab?: string;
     allowNodeGroups?: boolean;
-    onInsert: (payload: InsertAssetPayload) => void;
+    onInsert: (payload: InsertAssetPayload) => void | Promise<void>;
     onClose: () => void;
 };
 
 export function AssetPickerModal({ open, allowNodeGroups = false, onInsert, onClose }: Props) {
+    const { message } = App.useApp();
+    const inserting = useRef(false);
+    const insert = async (payload: InsertAssetPayload) => {
+        if (inserting.current) return;
+        inserting.current = true;
+        try {
+            await onInsert(payload);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "素材插入失败");
+        } finally {
+            inserting.current = false;
+        }
+    };
     return (
         <Modal title="选择素材" open={open} onCancel={onClose} footer={null} width={960} centered destroyOnHidden styles={{ body: { maxHeight: "75dvh", overflowY: "auto", paddingTop: 12 } }}>
-            <MyAssetsTab allowNodeGroups={allowNodeGroups} onInsert={onInsert} />
+            <MyAssetsTab allowNodeGroups={allowNodeGroups} onInsert={insert} />
         </Modal>
     );
 }
@@ -116,6 +129,7 @@ function MyAssetsTab({ allowNodeGroups, onInsert }: { allowNodeGroups: boolean; 
     const [keyword, setKeyword] = useState("");
     const [kindFilter, setKindFilter] = useState("all");
     const [page, setPage] = useState(1);
+    const start = useRef<HTMLDivElement>(null);
     const [previewAsset, setPreviewAsset] = useState<Asset | null>(null);
     const [renamingAsset, setRenamingAsset] = useState<Asset | null>(null);
     const [editingTextAsset, setEditingTextAsset] = useState<Asset | null>(null);
@@ -170,7 +184,7 @@ function MyAssetsTab({ allowNodeGroups, onInsert }: { allowNodeGroups: boolean; 
     };
 
     return (
-        <div className="space-y-4">
+        <div ref={start} className="space-y-4">
             <div className="library-toolbar">
                 <Input
                     className="w-56"
@@ -212,7 +226,7 @@ function MyAssetsTab({ allowNodeGroups, onInsert }: { allowNodeGroups: boolean; 
 
             {filtered.length > PAGE_SIZE && (
                 <div className="flex justify-center">
-                    <Pagination size="small" current={page} pageSize={PAGE_SIZE} total={filtered.length} onChange={setPage} showSizeChanger={false} />
+                    <Pagination size="small" current={page} pageSize={PAGE_SIZE} total={filtered.length} onChange={(next) => { setPage(next); start.current?.scrollIntoView({ block: "start" }); }} showSizeChanger={false} />
                 </div>
             )}
             <AssetPreviewModal asset={previewAsset} onClose={() => setPreviewAsset(null)} onInsert={handleInsert} onRename={setRenamingAsset} onEditText={setEditingTextAsset} onDelete={handleDelete} />

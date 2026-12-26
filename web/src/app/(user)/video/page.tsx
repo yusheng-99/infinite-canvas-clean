@@ -1,12 +1,13 @@
 "use client";
+import { MediaTransfer } from "@/components/media-transfer";
 
 import { ArrowLeft, ArrowRight, ClipboardPaste, Download, FolderPlus, LoaderCircle, Music2, Trash2, Upload } from "lucide-react";
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useRef, useState, type DragEvent } from "react";
 import { App, Button, Typography } from "antd";
 import { nanoid } from "nanoid";
 import { saveAs } from "file-saver";
 
-import { createLocalKvStore } from "@/lib/local-storage-client";
+import { useGenerationRecords } from "../use-generation-records";
 import { useDraftField, usePromptDraft } from "@/stores/use-studio-draft";
 import { GenerationWorkspace } from "../generation-workspace";
 import { GenerationHistory } from "../generation-history";
@@ -14,9 +15,9 @@ import type { InsertAssetPayload } from "@/app/(user)/canvas/components/asset-pi
 import { normalizeVideoResolutionValue, normalizeVideoSizeValue } from "@/components/video-settings-panel";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { boolConfig, isSeedanceVideoConfig, normalizeSeedanceRatio, seedanceReferenceLabel, seedanceVideoReferenceError, seedanceVideoReferenceHint, SEEDANCE_REFERENCE_LIMITS } from "@/lib/seedance-video";
-import { deleteStoredMedia, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
+import { resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
-import { createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
+import { createVideoGenerationTask, videoImageError, videoImageLimit, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
@@ -33,15 +34,9 @@ type GeneratedVideo = {
     mimeType: string;
 };
 
-type GenerationResult = {
-    id: string;
-    status: "pending" | "success" | "failed";
-    video?: GeneratedVideo;
-    error?: string;
-};
-
 type GenerationLog = {
     id: string;
+    revision?: string;
     createdAt: number;
     title: string;
     prompt: string;
@@ -63,43 +58,30 @@ type GenerationLog = {
 
 type GenerationLogConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vquality" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark">;
 
-const LOG_STORE_KEY = "infinite-canvas:video_generation_logs";
-const logStore = createLocalKvStore("video_generation_logs");
-
 export default function VideoPage() {
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const dragDepthRef = useRef(0);
-    const currentTaskLogRef = useRef<GenerationLog | null>(null);
-    const activeLogIdsRef = useRef<Set<string>>(new Set());
     const effectiveConfig = useEffectiveConfig();
-    const updateConfig = useConfigStore((state) => state.updateConfig);
+    const updateConfigPatch = useConfigStore((state) => state.updateConfigPatch);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
-    const addAsset = useAssetStore((state) => state.addAsset);
     const { prompt, setPrompt, replacePrompt } = usePromptDraft("video");
     const [references, setReferences] = useDraftField("videoImages");
     const [videoReferences, setVideoReferences] = useDraftField("videoClips");
     const [audioReferences, setAudioReferences] = useDraftField("videoAudio");
-    const [results, setResults] = useState<GenerationResult[]>([]);
-    const [logs, setLogs] = useState<GenerationLog[]>([]);
-    const [running, setRunning] = useState(false);
-    const [startedAt, setStartedAt] = useState(0);
-    const [elapsedMs, setElapsedMs] = useState(0);
-    const [previewLog, setPreviewLog] = useState<GenerationLog | null>(null);
+    const { history, previewLog, running, elapsedMs, select, save, run, remove } = useGenerationRecords<GenerationLog>("video_generation_logs", normalizeLog, serializeLog, continueTask);
+    const pending = previewLog?.status === "生成中" && Boolean(previewLog.task || running);
     const [referenceDragTarget, setReferenceDragTarget] = useState<"image" | "video" | "audio" | null>(null);
 
     const model = effectiveConfig.videoModel;
+    const firstFrame = references.some((item) => item.role === "first_frame");
+    const videoConfig = { ...effectiveConfig, model };
+    const frameError = videoImageError(videoConfig, references, videoReferences, audioReferences);
 
-    useEffect(() => {
-        if (!running || !startedAt) return;
-        const timer = window.setInterval(() => setElapsedMs(performance.now() - startedAt), 1000);
-        return () => window.clearInterval(timer);
-    }, [running, startedAt]);
-
-    useEffect(() => {
-        void refreshLogs();
-    }, []);
+    function continueTask(log: GenerationLog, mode: "resume" | "query") {
+        if (log.task?.id && !log.video && log.status !== "成功") void run(log, mode, (claimed) => executeVideo(claimed));
+    }
 
     const addReferences = async (files?: FileList | null) => {
         const selectedFiles = Array.from(files || []);
@@ -177,38 +159,18 @@ export default function VideoPage() {
             message.error("剪切板里没有可读取的图片");
         }
     };
-    const generate = async () => {
-        const snapshot = buildRequestSnapshot();
+    const generate = async (original?: GenerationLog) => {
+        const snapshot = original ? {
+            text: original.prompt, config: buildVideoConfig({ ...effectiveConfig, ...original.config }, original.model),
+            references: original.references, videoReferences: original.videoReferences, audioReferences: original.audioReferences,
+        } : buildRequestSnapshot();
         if (!snapshot) return;
-        setElapsedMs(0);
-        setRunning(true);
-        setPreviewLog(null);
-        setResults([{ id: nanoid(), status: "pending" }]);
-        const batchStartedAt = performance.now();
-        setStartedAt(batchStartedAt);
-        const log = buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, videoReferences: snapshot.videoReferences, audioReferences: snapshot.audioReferences, durationMs: 0, status: "生成中" });
-        currentTaskLogRef.current = null;
-        await saveLog(log);
-        let submittedTask: VideoGenerationTask | undefined;
-        try {
-            const task = await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references, snapshot.videoReferences, snapshot.audioReferences, { onTask: async (task) => {
-                submittedTask = task;
-                currentTaskLogRef.current = { ...log, task };
-                await saveLog({ ...log, task }, false);
-            } });
-            const taskLog = { ...log, task };
-            currentTaskLogRef.current = taskLog;
-            await saveLog(taskLog);
-            void pollGenerationLog(taskLog, snapshot.config);
-        } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : "生成失败";
-            setResults([{ id: nanoid(), status: "failed", error: errorMessage }]);
-            const failedLog: GenerationLog = { ...log, task: error instanceof Error && error.cause === "video_task_failed" ? undefined : submittedTask, status: "失败", durationMs: performance.now() - batchStartedAt, error: errorMessage };
-            currentTaskLogRef.current = failedLog;
-            await saveLog(failedLog);
-            message.error(errorMessage);
-            setRunning(false);
+        if (!snapshot.text.trim() || !isAiConfigReady(snapshot.config, snapshot.config.model)) {
+            message.warning("原提示词或渠道不可用，请核对后从工作台发起新任务");
+            return;
         }
+        const log = buildLog({ prompt: snapshot.text, model: snapshot.config.model, config: snapshot.config, references: snapshot.references, videoReferences: snapshot.videoReferences, audioReferences: snapshot.audioReferences, durationMs: 0, status: "生成中" });
+        await run(log, "new", (claimed) => executeVideo(claimed, snapshot.config));
     };
 
     const buildRequestSnapshot = () => {
@@ -222,35 +184,33 @@ export default function VideoPage() {
             openConfigDialog(true);
             return null;
         }
+        if (frameError) {
+            message.warning(frameError);
+            return null;
+        }
         const videoReferenceError = seedanceVideoReferenceError(videoReferences);
         if (videoReferenceError) {
             message.error(`${videoReferenceError}。${seedanceVideoReferenceHint}`);
             return null;
         }
-        return { text, config: buildVideoConfig(effectiveConfig, model), references: [...references], videoReferences: [...videoReferences], audioReferences: [...audioReferences] };
+        const config = buildVideoConfig(effectiveConfig, model);
+        if (firstFrame) config.size = "adaptive";
+        return { text, config, references: [...references], videoReferences: [...videoReferences], audioReferences: [...audioReferences] };
     };
 
     const retryResult = () => {
-        const log = previewLog?.task ? previewLog : currentTaskLogRef.current;
-        if (log?.task) void pollGenerationLog(log);
-        else void generate();
-    };
-
-    const downloadVideo = (video: GeneratedVideo) => {
-        saveAs(video.url, "video.mp4");
-    };
-
-    const saveResultToAssets = (video: GeneratedVideo) => {
-        addAsset({
-            kind: "video",
-            title: "生成视频",
-            coverUrl: "",
-            tags: [],
-            source: "视频创作台",
-            data: { url: video.url, storageKey: video.storageKey, width: video.width, height: video.height, bytes: video.bytes, mimeType: video.mimeType },
-            metadata: { source: "video-page", prompt },
+        if (!previewLog || (running && !previewLog.task)) return;
+        if (previewLog.task) {
+            continueTask(previewLog, "query");
+            return;
+        }
+        modal.confirm({
+            title: "按原记录重新生成视频？",
+            content: "将使用这条记录的提示词、参数和参考素材提交新任务，可能再次计费。若先前的提交状态不明，请先核对渠道记录。",
+            okText: "提交新任务",
+            cancelText: "取消",
+            onOk: () => { void generate(previewLog); },
         });
-        message.success("已加入我的素材");
     };
 
     const insertPickedAsset = async (payload: InsertAssetPayload) => {
@@ -269,56 +229,29 @@ export default function VideoPage() {
         setReferences([]);
         setVideoReferences([]);
         setAudioReferences([]);
-        setResults([]);
-        setElapsedMs(0);
-        setStartedAt(0);
-        setPreviewLog(null);
+        select(null);
     };
 
-    const deleteSelectedLogs = (selectedLogIds: string[]) => {
-        const mediaKeys = logs
-            .filter((log) => selectedLogIds.includes(log.id))
-            .map((log) => log.video?.storageKey)
-            .filter((key): key is string => Boolean(key));
-        void Promise.all([deleteStoredMedia(mediaKeys), ...selectedLogIds.map((id) => logStore.removeItem(id))]).then(() => refreshLogs());
-        if (previewLog && selectedLogIds.includes(previewLog.id)) {
-            setPreviewLog(null);
-            setResults([]);
-        }
-    };
-
-    const saveLog = async (log: GenerationLog, resume = true) => {
-        await logStore.setItem(log.id, serializeLog(log));
-        await refreshLogs(resume);
-    };
-
-    const refreshLogs = async (resume = true) => {
-        const nextLogs = await readStoredLogs();
-        setLogs(nextLogs);
-        if (resume) resumePendingLogs(nextLogs);
-        return nextLogs;
-    };
-
-    const resumePendingLogs = (items: GenerationLog[]) => {
-        for (const log of items) {
-            if (log.status === "生成中" && log.task) void pollGenerationLog(log);
-        }
-    };
-
-    const pollGenerationLog = async (log: GenerationLog, configOverride?: AiConfig) => {
-        if (!log.task || activeLogIdsRef.current.has(log.id)) return;
-        activeLogIdsRef.current.add(log.id);
-        setRunning(true);
-        setStartedAt((value) => value || performance.now());
-        setResults((value) => (value.length ? value : [{ id: log.id, status: "pending" }]));
-        const taskConfig = buildVideoConfig({ ...effectiveConfig, ...log.config }, log.task.model || log.model);
+    const executeVideo = async (log: GenerationLog, configOverride?: AiConfig) => {
+        const requestConfig = configOverride || buildVideoConfig({ ...effectiveConfig, ...log.config }, log.task?.model || log.model);
+        let task = log.task;
+        let nextVideo: GeneratedVideo | undefined;
         try {
-            const maxAttempts = log.task.provider === "seedance" ? 120 : 240;
+            if (!task) {
+                if (!configOverride) throw new Error("没有可查询的任务编号");
+                task = await createVideoGenerationTask(requestConfig, log.prompt, log.references, log.videoReferences, log.audioReferences);
+                try {
+                    await save({ ...log, task });
+                } catch {
+                    message.warning("视频已提交，但任务编号暂未保存。请保持页面打开，不要再次提交");
+                }
+            }
+            const maxAttempts = task.provider === "seedance" ? 120 : 240;
             for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-                const state = await pollVideoGenerationTask(configOverride || taskConfig, log.task);
+                const state = await pollVideoGenerationTask(requestConfig, task);
                 if (state.status === "completed") {
                     const stored = await storeGeneratedVideo(state.result);
-                    const nextVideo: GeneratedVideo = {
+                    nextVideo = {
                         id: nanoid(),
                         url: stored.url,
                         storageKey: stored.storageKey,
@@ -328,44 +261,33 @@ export default function VideoPage() {
                         bytes: stored.bytes,
                         mimeType: stored.mimeType,
                     };
-                    setResults([{ id: nextVideo.id, status: "success", video: nextVideo }]);
-                    await saveLog({ ...log, status: "成功", durationMs: nextVideo.durationMs, video: nextVideo, error: undefined });
-                    message.success("视频已生成");
-                    return;
+                    break;
                 }
                 if (state.status === "failed") throw new Error(state.error, { cause: "video_task_failed" });
-                if (attempt === maxAttempts - 1) throw new Error("视频生成超时，请稍后重试");
-                await delay(log.task.provider === "seedance" ? 5000 : 2500);
+                if (attempt === maxAttempts - 1) throw new Error("查询超时，可以继续查询原任务");
+                await delay(task.provider === "seedance" ? 5000 : 2500);
             }
         } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : "生成失败";
-            setResults([{ id: log.id, status: "failed", error: errorMessage }]);
-            const failedLog: GenerationLog = { ...log, status: "失败", task: error instanceof Error && error.cause === "video_task_failed" ? undefined : log.task, durationMs: Date.now() - log.createdAt, error: errorMessage };
-            currentTaskLogRef.current = failedLog;
-            await saveLog(failedLog);
+            const errorMessage = error instanceof Error ? error.message : "视频任务未完成";
+            if (error instanceof Error && error.cause === "video_task_failed") task = undefined;
+            await save({ ...log, status: "失败", task, durationMs: Date.now() - log.createdAt, error: errorMessage });
             message.error(errorMessage);
-        } finally {
-            activeLogIdsRef.current.delete(log.id);
-            if (!activeLogIdsRef.current.size) {
-                setRunning(false);
-                setStartedAt(0);
-            }
+            return;
+        }
+        if (nextVideo) {
+            await save({ ...log, task, status: "成功", durationMs: nextVideo.durationMs, video: nextVideo, error: undefined });
+            message.success("视频已生成");
         }
     };
 
-    const previewGenerationLog = (log: GenerationLog) => {
-        setPreviewLog(log);
-        setPrompt(log.prompt);
+    const applyGenerationLog = (log: GenerationLog) => {
+        replacePrompt(log.prompt);
         setReferences(log.references || []);
         setVideoReferences(log.videoReferences || []);
         setAudioReferences(log.audioReferences || []);
-        if (log.config.videoModel || log.model) updateConfig("videoModel", log.config.videoModel || log.model);
-        if (log.config.size) updateConfig("size", log.config.size);
-        if (log.config.vquality) updateConfig("vquality", log.config.vquality);
-        if (log.config.videoSeconds) updateConfig("videoSeconds", log.config.videoSeconds);
-        if (log.config.videoGenerateAudio) updateConfig("videoGenerateAudio", log.config.videoGenerateAudio);
-        if (log.config.videoWatermark) updateConfig("videoWatermark", log.config.videoWatermark);
-        setResults(log.status === "生成中" ? [{ id: log.id, status: "pending" }] : log.video ? [{ id: log.video.id, status: "success", video: log.video }] : [{ id: log.id, status: "failed", error: log.error || "生成失败" }]);
+        const { videoModel, size, vquality, videoSeconds, videoGenerateAudio, videoWatermark } = log.config;
+        updateConfigPatch({ videoModel: videoModel || log.model, size, vquality, videoSeconds, videoGenerateAudio, videoWatermark });
+        message.success("已套用提示词、参数和参考素材");
     };
 
     return (
@@ -377,13 +299,15 @@ export default function VideoPage() {
                 onGenerate={() => void generate()}
                 running={running}
                 elapsedMs={elapsedMs}
+                preview={previewLog}
+                onApply={previewLog ? () => applyGenerationLog(previewLog) : undefined}
                 history={(close) => (
                     <GenerationHistory
-                        logs={logs}
+                        {...history}
                         activeId={previewLog?.id}
                         onCreate={() => { createSession(); close(); }}
-                        onDelete={deleteSelectedLogs}
-                        onPreview={(log) => { void previewGenerationLog(log); close(); }}
+                        onDelete={remove}
+                        onPreview={(log) => { select(log); close(true); }}
                     />
                 )}
                 references={
@@ -413,15 +337,25 @@ export default function VideoPage() {
                                 {references.map((item, index) => (
                                     <div key={item.id} className="group relative size-20 shrink-0 overflow-hidden rounded-md border border-border">
                                         <img src={item.dataUrl} alt={item.name} className="size-full object-cover" />
-                                        <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{seedanceReferenceLabel("image", index)}</span>
+                                        <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{item.role === "first_frame" ? "首帧" : seedanceReferenceLabel("image", index)}</span>
                                         <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => setReferences((value) => moveListItem(value, index, offset))} />
                                         <button type="button" className="absolute right-1 top-1 flex size-6 items-center justify-center rounded bg-black/60 text-white focus-visible:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0" onClick={() => setReferences((value) => value.filter((ref) => ref.id !== item.id))} aria-label="移除参考图">
                                             <Trash2 className="size-3.5" />
                                         </button>
                                     </div>
                                 ))}
-                                {!references.length ? <button type="button" className="min-w-full rounded-lg text-xs text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground" onClick={() => fileInputRef.current?.click()}>{referenceDragTarget === "image" ? "松开即可添加参考素材" : "点击或拖入参考图，最多 9 张"}</button> : null}
+                                {!references.length ? <button type="button" className="min-w-full rounded-lg text-xs text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground" onClick={() => fileInputRef.current?.click()}>{referenceDragTarget === "image" ? "松开即可添加参考素材" : `点击或拖入参考图，最多 ${videoImageLimit(videoConfig)} 张`}</button> : null}
                             </div>
+                            {(frameError || firstFrame || references.length === 1) && (
+                                <div className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                                    <span className={frameError ? "text-destructive" : ""}>{frameError || (firstFrame ? "首帧模式 · 比例自适应" : "")}</span>
+                                    {(firstFrame || references.length === 1) && (
+                                        <Button type="link" size="small" onClick={() => setReferences((items) => items.map((item) => ({ ...item, role: firstFrame ? undefined : "first_frame" })))}>
+                                            {firstFrame ? "改为参考图" : "设为首帧"}
+                                        </Button>
+                                    )}
+                                </div>
+                            )}
                         </div>
 
                         <div className="min-w-0">
@@ -492,9 +426,11 @@ export default function VideoPage() {
                     </>
                 }
             >
-                {results.length ? (
+                {previewLog ? (
                     <div className="grid gap-4">
-                        {results.map((result) => (result.status === "success" && result.video ? <ResultVideoCard key={result.id} video={result.video} onDownload={downloadVideo} onSaveAsset={saveResultToAssets} /> : result.status === "failed" ? <FailedVideoCard key={result.id} error={result.error || "生成失败"} onRetry={retryResult} /> : <PendingVideoCard key={result.id} />))}
+                        {previewLog.video ? <ResultVideoCard video={previewLog.video} prompt={previewLog.prompt} />
+                            : pending ? <PendingVideoCard />
+                            : <FailedVideoCard error={previewLog.error || "未获取任务编号，请确认原提交状态"} query={Boolean(previewLog.task)} busy={running && !previewLog.task} onRetry={retryResult} />}
                     </div>
                 ) : null}
             </GenerationWorkspace>
@@ -513,7 +449,19 @@ export default function VideoPage() {
     );
 }
 
-function ResultVideoCard({ video, onDownload, onSaveAsset }: { video: GeneratedVideo; onDownload: (video: GeneratedVideo) => void; onSaveAsset: (video: GeneratedVideo) => void }) {
+function ResultVideoCard({ video, prompt }: { video: GeneratedVideo; prompt: string }) {
+    const { message } = App.useApp();
+    const addAsset = useAssetStore((state) => state.addAsset);
+    const title = prompt.slice(0, 24) || "生成视频";
+    const save = () => {
+        addAsset({
+            kind: "video", title, coverUrl: "", tags: [], source: "视频创作台",
+            data: { url: video.url, storageKey: video.storageKey, width: video.width, height: video.height, bytes: video.bytes, mimeType: video.mimeType },
+            metadata: { source: "video-page", prompt },
+        });
+        message.success("已加入我的素材");
+    };
+
     return (
         <div className="studio-card-hover overflow-hidden">
             <video src={video.url} controls className="aspect-video w-full bg-black object-contain" />
@@ -523,13 +471,14 @@ function ResultVideoCard({ video, onDownload, onSaveAsset }: { video: GeneratedV
                         {video.width}x{video.height}
                     </span>
                     <span>{formatBytes(video.bytes)}</span>
-                    <span>{formatDuration(video.durationMs)}</span>
+                    {Number.isFinite(video.durationMs) && <span>{formatDuration(video.durationMs)}</span>}
                 </div>
-                <div className="flex shrink-0 gap-1">
-                    <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onSaveAsset(video)}>
+                <div className="flex flex-wrap items-center gap-1">
+                    <MediaTransfer media={{ ...video, title, video: true }} />
+                    <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={save}>
                         添加到素材
                     </Button>
-                    <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(video)}>
+                    <Button size="small" icon={<Download className="size-3.5" />} onClick={() => saveAs(video.url, "video.mp4")}>
                         下载
                     </Button>
                 </div>
@@ -549,35 +498,22 @@ function PendingVideoCard() {
     );
 }
 
-function FailedVideoCard({ error, onRetry }: { error: string; onRetry: () => void }) {
+function FailedVideoCard({ error, query, busy, onRetry }: { error: string; query: boolean; busy: boolean; onRetry: () => void }) {
     return (
         <div className="overflow-hidden rounded-xl border border-destructive/35 bg-destructive/10">
             <div className="flex aspect-video flex-col items-center justify-center gap-3 p-5 text-center">
-                <div className="text-sm font-medium text-destructive">生成失败</div>
+                <div className="text-sm font-medium text-destructive">{query ? "尚未确认结果" : "视频未生成"}</div>
                 <Typography.Paragraph ellipsis={{ rows: 4 }} className="!mb-0 !text-xs !text-destructive/90">
                     {error}
                 </Typography.Paragraph>
             </div>
             <div className="flex justify-end border-t border-destructive/25 p-3">
-                <Button size="small" danger onClick={onRetry}>
-                    重试
+                <Button size="small" disabled={busy} danger={!query} onClick={onRetry}>
+                    {query ? "继续查询原任务" : "重新生成"}
                 </Button>
             </div>
         </div>
     );
-}
-
-async function readStoredLogs() {
-    if (typeof window === "undefined") return [];
-    try {
-        const logs: GenerationLog[] = [];
-        await logStore.iterate<GenerationLog, void>((value) => {
-            logs.push(value);
-        });
-        return (await Promise.all(logs.map(normalizeLog))).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    } catch {
-        return [];
-    }
 }
 
 async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog> {
@@ -603,6 +539,7 @@ async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog>
     const config = normalizeLogConfig(log);
     return {
         id: log.id || nanoid(),
+        revision: log.revision,
         createdAt: log.createdAt || Date.now(),
         title: log.title || log.model || "未命名",
         prompt: log.prompt || "",

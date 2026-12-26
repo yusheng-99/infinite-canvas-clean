@@ -577,8 +577,7 @@ def test_proxy(url: str = "", *, timeout: float = 15.0) -> dict:
     started = time.perf_counter()
     try:
         response = session.get(
-            "https://chatgpt.com/api/auth/csrf",
-            headers={"user-agent": "Mozilla/5.0 (chatgpt2api proxy test)"},
+            "https://firefly.adobe.com/image-generate",
             timeout=timeout,
         )
         latency_ms = int((time.perf_counter() - started) * 1000)

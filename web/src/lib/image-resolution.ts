@@ -25,3 +25,10 @@ export function findResolution(dimensions: { width: number; height: number }) {
     const base = Math.sqrt(dimensions.width * dimensions.height);
     return resolutionOptions.reduce((best, item) => Math.abs(item.base - base) < Math.abs(best.base - base) ? item : best).value;
 }
+
+export function matchesImageRatio(width: number, height: number, ratio: string) {
+    if (ratio === "auto") return false;
+    const [w, h] = ratio.split(":").map(Number);
+    // 以比例本身为基准，容纳超宽、竖图预设对齐到 16 像素的误差。
+    return Math.abs(width * h / (height * w) - 1) < 0.01;
+}

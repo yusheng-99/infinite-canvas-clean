@@ -13,6 +13,25 @@ const { createVideoGenerationTask, requestVideoGeneration, pollVideoGenerationTa
 const channel = createModelChannel({ id: "video", baseUrl: "https://video.example", apiKey: "test-key", models: ["sora-2"] });
 const config = { ...defaultConfig, channels: [channel], model: "video::sora-2", videoModel: "video::sora-2" };
 
+test("视频首帧和普通参考图区分提交，不混用素材也不向不支持的模型降级", async (t) => {
+    const seedance = { ...config, model: "video::seedance-2.0", channels: [{ ...channel, models: ["seedance-2.0"] }] };
+    const image = { dataUrl: "data:image/png;base64,YQ==" };
+    const first = { ...image, role: "first_frame" };
+    const post = t.mock.method(axios, "post", async () => ({ data: { id: "mock" } }));
+    await assert.rejects(createVideoGenerationTask(config, "雨", Array(8).fill(image)), /最多支持 7 张/);
+    await assert.rejects(createVideoGenerationTask(config, "雨", [first]), /不支持指定首帧/);
+    await assert.rejects(createVideoGenerationTask(seedance, "雨", [first, image]), /单张/);
+    await assert.rejects(createVideoGenerationTask(seedance, "雨", [first], [{}]), /单张/);
+    assert.equal(post.mock.callCount(), 0);
+    await createVideoGenerationTask(seedance, "雨", [first]);
+    await createVideoGenerationTask(seedance, "雨", [image]);
+    const payload = post.mock.calls[0].arguments[1];
+    assert.equal(payload.content[0].text, "雨");
+    assert.equal(payload.content[1].role, "first_frame");
+    assert.equal(payload.ratio, "adaptive");
+    assert.equal(post.mock.calls[1].arguments[1].content[1].role, "reference_image");
+});
+
 test("任务先交给画布保存，刷新后只查询原 ID，不重复创建", async (t) => {
     let creates = 0, queries = 0, saved;
     t.mock.method(axios, "post", async () => { creates++; return { data: { id: "task/1" } }; });

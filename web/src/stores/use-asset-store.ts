@@ -5,10 +5,10 @@ import { persist, type PersistStorage, type StorageValue } from "zustand/middlew
 
 import { nanoid } from "nanoid";
 import { useStudioDraftStore } from "@/stores/use-studio-draft";
-import { createLocalKvStore, isWorkspaceMediaMigrating } from "@/lib/local-storage-client";
+import { cleanupWorkspaceMedia, collectReferencedMediaKeys, isWorkspaceMediaMigrating } from "@/lib/local-storage-client";
 import { localForageStorage } from "@/lib/localforage-storage";
-import { cleanupUnusedImages, resolveImageUrl, uploadImage } from "@/services/image-storage";
-import { cleanupUnusedMedia, resolveMediaUrl } from "@/services/file-storage";
+import { resolveImageUrl, uploadImage } from "@/services/image-storage";
+import { resolveMediaUrl } from "@/services/file-storage";
 import { CanvasNodeType, type CanvasNodeGroupData } from "@/app/(user)/canvas/types";
 
 export type AssetKind = "text" | "image" | "video" | "node-group";
@@ -33,6 +33,7 @@ type AssetBase<T extends AssetKind> = {
 
 type AssetStore = {
     hydrated: boolean;
+    loadError: string;
     assets: Asset[];
     addAsset: (asset: Omit<Asset, "id" | "createdAt" | "updatedAt">) => string;
     updateAsset: (id: string, patch: Partial<Omit<Asset, "id" | "createdAt">>) => void;
@@ -42,8 +43,6 @@ type AssetStore = {
 };
 
 const ASSET_STORE_KEY = "infinite-canvas:asset_store";
-const imageLogStore = createLocalKvStore("image_generation_logs");
-const videoLogStore = createLocalKvStore("video_generation_logs");
 
 const assetStorage: PersistStorage<AssetStore> = {
     getItem: async (name) => {
@@ -83,7 +82,7 @@ const assetStorage: PersistStorage<AssetStore> = {
         );
         return parsed;
     },
-    setItem: (name, value) => localForageStorage.setItem(name, JSON.stringify(value)),
+    setItem: (name, value) => useAssetStore.getState().hydrated ? localForageStorage.setItem(name, JSON.stringify(value)) : undefined,
     removeItem: (name) => localForageStorage.removeItem(name),
 };
 
@@ -91,6 +90,7 @@ export const useAssetStore = create<AssetStore>()(
     persist(
         (set, get) => ({
             hydrated: false,
+            loadError: "",
             assets: [],
             addAsset: (asset) => {
                 const now = new Date().toISOString();
@@ -115,18 +115,15 @@ export const useAssetStore = create<AssetStore>()(
                     const { useCanvasStore } = await import("@/app/(user)/canvas/stores/use-canvas-store");
                     const { useGalleryStore } = await import("@/stores/use-gallery-store");
                     if (!get().hydrated || !useCanvasStore.getState().hydrated || !useGalleryStore.getState().hydrated) return;
-                    const imageLogs: unknown[] = [];
-                    const videoLogs: unknown[] = [];
-                    await imageLogStore.iterate((log) => {
-                        imageLogs.push(log);
-                    });
-                    await videoLogStore.iterate((log) => {
-                        videoLogs.push(log);
-                    });
-                    const canvasState = useCanvasStore.getState();
-                    const usedData = { drafts: useStudioDraftStore.getState(), assets: get().assets, projects: canvasState.projects, deletedProjects: canvasState.deletedProjects, imageLogs, videoLogs, gallery: useGalleryStore.getState().items, extra };
-                    await cleanupUnusedImages(usedData);
-                    await cleanupUnusedMedia(usedData);
+                    const canvas = useCanvasStore.getState();
+                    if (Object.values(canvas.saves).some(Boolean)) return;
+                    const keys = collectReferencedMediaKeys([useStudioDraftStore.getState(), get().assets, canvas.opened, useGalleryStore.getState().items, extra]);
+                    try {
+                        await cleanupWorkspaceMedia("image", keys);
+                        await cleanupWorkspaceMedia("media", keys);
+                    } catch {
+                        // 无法确认引用时保留媒体，下次加载再试。
+                    }
                 }, 0);
             },
         }),
@@ -134,8 +131,9 @@ export const useAssetStore = create<AssetStore>()(
             name: ASSET_STORE_KEY,
             storage: assetStorage,
             partialize: (state) => ({ assets: state.assets }) as StorageValue<AssetStore>["state"],
-            onRehydrateStorage: () => () => {
-                useAssetStore.setState({ hydrated: true });
+            merge: (saved, current) => ({ ...current, ...(saved as Pick<AssetStore, "assets">), hydrated: true }),
+            onRehydrateStorage: () => (_, error) => {
+                if (error) useAssetStore.setState({ loadError: "素材加载失败" });
             },
         },
     ),

@@ -1,4 +1,6 @@
 "use client";
+import { MediaTransfer } from "@/components/media-transfer";
+import { CompareButton } from "@/components/image-comparison";
 import { PageSketch } from "@/components/studio-art";
 import { ImageThumbnail } from "@/components/image-thumbnail";
 
@@ -9,7 +11,7 @@ import { Link } from "react-router-dom";
 
 import { useCanvasStore } from "@/app/(user)/canvas/stores/use-canvas-store";
 import { ImagePreviewModal } from "@/components/image-preview-modal";
-import { readGeneratedImages, type GeneratedImageItem, type GeneratedSource } from "@/lib/generated-images";
+import { getGeneratedImages, type GeneratedImageItem, type GeneratedSource } from "@/lib/generated-images";
 import { modelOptionName } from "@/stores/use-config-store";
 import { useGalleryStore } from "@/stores/use-gallery-store";
 
@@ -36,15 +38,20 @@ export default function GeneratedPage() {
     useEffect(() => {
         if (!canvasHydrated) return;
         let cancelled = false;
-        void readGeneratedImages(projects).then((next) => {
+        void getGeneratedImages().then(({ items: next }) => {
             if (cancelled) return;
             setItems(next);
             setLoaded(true);
+        }).catch(() => {
+            if (!cancelled) {
+                setLoaded(true);
+                message.error("暂时无法读取生成图库，请检查本地服务");
+            }
         });
         return () => {
             cancelled = true;
         };
-    }, [canvasHydrated, projects]);
+    }, [canvasHydrated, projects, message]);
 
     const filtered = useMemo(() => {
         const q = deferredKeyword.trim().toLowerCase();
@@ -133,12 +140,11 @@ export default function GeneratedPage() {
                                             <ImageThumbnail src={item.url} storageKey={item.storageKey} alt={item.title} className="block aspect-[4/3] w-full bg-secondary object-cover transition-transform duration-300 group-hover:scale-[1.035]" loading="lazy" decoding="async" />
                                             <span className="pointer-events-none absolute bottom-2.5 left-2.5 max-w-[85%] truncate rounded-md bg-black/50 px-2 py-1 text-[11px] font-medium text-white backdrop-blur-md">{item.sourceLabel}</span>
                                         </button>
-                                        <div className="flex items-center justify-between gap-2 px-3.5 py-3">
-                                            <div className="min-w-0">
-                                                <div className="truncate text-sm font-medium text-foreground">{item.title}</div>
-                                                <div className="mt-1 truncate text-xs text-muted-foreground tabular-nums">{item.model ? modelOptionName(item.model) : "未记录模型"} · {formatImageDate(item.createdAt)}</div>
-                                            </div>
-                                            <div className="flex shrink-0 items-center gap-0.5">
+                                        <div className="px-3.5 pt-2 pb-3">
+                                            <div className="flex items-center gap-0.5">
+                                                <div className="mr-auto min-w-0 truncate text-sm font-medium text-foreground" title={item.title}>{item.title}</div>
+                                                <CompareButton image={item} />
+                                                <MediaTransfer media={item} />
                                                 {item.projectId ? (
                                                     <Link to={`/canvas/${item.projectId}`} className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-secondary hover:text-foreground" title="前往所在画布">
                                                         <ExternalLink className="size-3.5" />
@@ -147,6 +153,10 @@ export default function GeneratedPage() {
                                                 <button type="button" className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive disabled:text-destructive" disabled={!galleryHydrated || collected} onClick={() => void saveToGallery(item)} aria-label={collected ? "已在画廊" : "加入画廊"} title={!galleryHydrated ? "画廊加载中" : collected ? "已在画廊" : "加入画廊"}>
                                                     <Heart className={`size-4 ${collected ? "fill-current" : ""}`} />
                                                 </button>
+                                            </div>
+                                            <div className="mt-0.5 flex gap-2 text-xs text-muted-foreground tabular-nums">
+                                                <span className="min-w-0 flex-1 truncate" title={item.model}>{item.model ? modelOptionName(item.model) : "未记录模型"}</span>
+                                                <span className="shrink-0">{formatImageDate(item.createdAt)}</span>
                                             </div>
                                         </div>
                                     </article>

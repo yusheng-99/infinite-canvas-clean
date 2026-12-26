@@ -6,9 +6,9 @@ import { persist } from "zustand/middleware";
 import { nanoid } from "nanoid";
 
 export type ApiCallFormat = "openai" | "gemini";
-export type BuiltinSource = "gpt" | "codex";
-const RETIRED_BUILTIN_CHANNEL_ID = "builtin-adobe";
-export const RETIRED_BUILTIN_SOURCE_MESSAGE = "内置 Adobe 渠道已移除，请重新选择模型";
+export type BuiltinSource = "adobe";
+const RETIRED_BUILTIN_CHANNELS = new Set(["builtin-gpt", "builtin-codex"]);
+export const RETIRED_BUILTIN_SOURCE_MESSAGE = "原内置渠道已移除，请重新选择模型";
 
 export type ModelChannel = {
     id: string;
@@ -88,10 +88,10 @@ export const OPENAI_CHANNEL: ModelChannel = {
     imageModerationEnabled: true,
 };
 
-export const BUILTIN_CHANNELS: ModelChannel[] = [
-    { id: "builtin-gpt", name: "内置 GPT", builtinSource: "gpt", baseUrl: "/api/internal", apiKey: "", apiFormat: "openai", models: [] },
-    { id: "builtin-codex", name: "内置 Codex", builtinSource: "codex", baseUrl: "/api/internal", apiKey: "", apiFormat: "openai", models: [] },
-];
+export const FIREFLY_CHANNEL: ModelChannel = {
+    id: "builtin-adobe", name: "Adobe Firefly", builtinSource: "adobe",
+    baseUrl: "/api/internal", apiKey: "", apiFormat: "openai", models: [],
+};
 
 export const defaultConfig: AiConfig = {
     channelMode: "local",
@@ -108,6 +108,7 @@ export const defaultConfig: AiConfig = {
             models: ["gpt-image-2", "grok-imagine-video", "gpt-5.5", "gpt-4o-mini-tts"],
         },
         OPENAI_CHANNEL,
+        FIREFLY_CHANNEL,
     ],
     model: "default::gpt-image-2",
     imageModel: "default::gpt-image-2",
@@ -187,6 +188,7 @@ function isTextModelName(model: string) {
 
 export function modelMatchesCapability(model: string, capability?: ModelCapability) {
     if (!capability) return true;
+    if (decodeChannelModel(model)?.channelId === FIREFLY_CHANNEL.id) return capability === "image";
     if (capability === "image") return isImageModelName(model);
     if (capability === "video") return isVideoModelName(model);
     if (capability === "audio") return isAudioModelName(model);
@@ -332,8 +334,7 @@ export function useEffectiveConfig() {
 }
 
 export function createModelChannel(channel?: Partial<ModelChannel>): ModelChannel {
-    const builtinSource = BUILTIN_CHANNELS.find((item) => item.id === channel?.id)?.builtinSource;
-    if (builtinSource) return { ...channel, ...BUILTIN_CHANNELS.find((item) => item.id === channel?.id)!, models: uniqueRawModels(channel?.models || []) };
+    if (channel?.id === FIREFLY_CHANNEL.id) return { ...FIREFLY_CHANNEL, models: uniqueRawModels(channel.models || []) };
     const official = channel?.id === OPENAI_CHANNEL.id;
     const apiFormat = official ? OPENAI_CHANNEL.apiFormat : normalizeApiFormat(channel?.apiFormat);
     return {
@@ -363,11 +364,11 @@ export function decodeChannelModel(value: string) {
 }
 
 export function isRetiredBuiltinModel(model: string) {
-    return decodeChannelModel(model.trim())?.channelId === RETIRED_BUILTIN_CHANNEL_ID;
+    return RETIRED_BUILTIN_CHANNELS.has(decodeChannelModel(model.trim())?.channelId || "");
 }
 
 function isRetiredBuiltinChannel(channel: { id: string; builtinSource?: string }) {
-    return channel.id === RETIRED_BUILTIN_CHANNEL_ID || channel.builtinSource === "adobe";
+    return RETIRED_BUILTIN_CHANNELS.has(channel.id) || channel.builtinSource === "gpt" || channel.builtinSource === "codex";
 }
 
 
@@ -401,7 +402,7 @@ export function resolveModelChannel(config: AiConfig, value: string) {
     const decoded = decodeChannelModel(value);
     const model = decoded?.model || value;
     const matched = config.channels.find((channel) => !isRetiredBuiltinChannel(channel) && (decoded ? channel.id === decoded.channelId : channel.models.includes(model)));
-    return matched && (matched.builtinSource || matched.models.includes(model)) ? matched : undefined;
+    return matched?.models.includes(model) ? matched : undefined;
 }
 
 export function resolveModelRequestConfig(config: AiConfig, value: string) {
@@ -482,7 +483,7 @@ function normalizeChannels(config: AiConfig) {
         );
     }
     if (!channels.some((channel) => channel.id === OPENAI_CHANNEL.id)) channels.push(createModelChannel(OPENAI_CHANNEL));
-    for (const builtin of BUILTIN_CHANNELS) if (!channels.some((channel) => channel.id === builtin.id)) channels.push(createModelChannel(builtin));
+    if (!channels.some((channel) => channel.id === FIREFLY_CHANNEL.id)) channels.push(createModelChannel(FIREFLY_CHANNEL));
     return channels.map((channel) => ({ ...channel, models: uniqueRawModels(channel.models) }));
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { createLocalKvStore } from "@/lib/local-storage-client";
+import { collectReferencedMediaKeys, createLocalKvStore } from "@/lib/local-storage-client";
 import { getMediaBlob, resolveMediaUrl, setMediaBlob } from "@/services/file-storage";
 import { getImageBlob, resolveImageUrl, setImageBlob } from "@/services/image-storage";
 import { downloadWebdavFile, uploadWebdavFile, WEBDAV_MANIFEST_FILE_NAME } from "@/services/webdav-sync";
@@ -8,7 +8,7 @@ import type { Asset } from "@/stores/use-asset-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import type { WebdavSyncConfig } from "@/stores/use-config-store";
 import type { CanvasDeletedProject, CanvasProject } from "@/app/(user)/canvas/stores/use-canvas-store";
-import { useCanvasStore } from "@/app/(user)/canvas/stores/use-canvas-store";
+import { canvasSyncSnapshot, useCanvasStore } from "@/app/(user)/canvas/stores/use-canvas-store";
 
 type StoredLog = Record<string, unknown> & { id?: string };
 export type AppSyncDomainKey = "canvas" | "assets" | "image-workbench" | "video-workbench";
@@ -79,20 +79,20 @@ const FILE_CONCURRENCY = 3;
 const imageLogStore = createLocalKvStore("image_generation_logs");
 const videoLogStore = createLocalKvStore("video_generation_logs");
 type LogStore = typeof imageLogStore;
-const storageKeyPattern = /^(image|video|audio|file|video-reference|audio-reference):/;
 
 export async function syncAppDataToWebdav(config: WebdavSyncConfig, onProgress?: AppSyncProgress): Promise<AppSyncResult> {
     emitProgress(onProgress, { stage: "等待本地数据加载" });
     await Promise.all([waitForHydration(useCanvasStore), waitForHydration(useAssetStore)]);
 
+    const snapshot = await canvasSyncSnapshot();
     const [canvas, assets, imageLogs, videoLogs] = await Promise.all([
         syncDomain<CanvasDomainData>(config, onProgress, {
             key: "canvas",
             label: "画布",
             emptyData: { projects: [], deleted: [] },
-            localData: async () => ({ projects: useCanvasStore.getState().projects, deleted: useCanvasStore.getState().deletedProjects }),
+            localData: async () => snapshot.data,
             mergeData: mergeCanvasData,
-            applyData: async (data) => useCanvasStore.getState().replaceProjects(data.projects, data.deleted),
+            applyData: snapshot.apply,
         }),
         syncDomain<AssetDomainData>(config, onProgress, {
             key: "assets",
@@ -191,7 +191,7 @@ async function readDomainManifest<T>(config: WebdavSyncConfig, domain: DomainKey
 async function downloadMissingFiles<T>(config: WebdavSyncConfig, domain: DomainKey, data: T, remoteFiles: AppSyncFile[], onProgress?: AppSyncProgress) {
     const remoteFileMap = new Map(remoteFiles.map((item) => [item.storageKey, item]));
     const tasks: AppSyncFile[] = [];
-    const storageKeys = collectStorageKeys(data);
+    const storageKeys = [...collectReferencedMediaKeys(data)];
     let scanned = 0;
     for (const storageKey of storageKeys) {
         const localBlob = storageKey.startsWith("image:") ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
@@ -201,7 +201,8 @@ async function downloadMissingFiles<T>(config: WebdavSyncConfig, domain: DomainK
             continue;
         }
         const remoteFile = remoteFileMap.get(storageKey);
-        if (remoteFile) tasks.push(remoteFile);
+        if (!remoteFile) throw new Error(`本地和远端均缺少媒体：${storageKey}`);
+        tasks.push(remoteFile);
         emitProgress(onProgress, { domain, label: domainLabel(domain), stage: "检查缺失媒体", current: scanned, total: storageKeys.length, status: "active" });
     }
     if (!tasks.length) {
@@ -211,7 +212,7 @@ async function downloadMissingFiles<T>(config: WebdavSyncConfig, domain: DomainK
     let downloaded = 0;
     await runWithConcurrency(tasks, FILE_CONCURRENCY, async (remoteFile) => {
         const blob = await downloadWebdavFile(config, remoteFile.path);
-        if (!blob) return;
+        if (!blob || blob.size !== remoteFile.bytes) throw new Error(`远端媒体缺失或不完整：${remoteFile.storageKey}`);
         const typedBlob = blob.type ? blob : blob.slice(0, blob.size, remoteFile.mimeType);
         await (remoteFile.storageKey.startsWith("image:") ? setImageBlob(remoteFile.storageKey, typedBlob) : setMediaBlob(remoteFile.storageKey, typedBlob));
         downloaded += 1;
@@ -226,13 +227,14 @@ async function uploadChangedFiles<T>(config: WebdavSyncConfig, domain: DomainKey
     let uploadedFiles = 0;
     let uploadedBytes = 0;
 
-    const storageKeys = collectStorageKeys(data);
+    const storageKeys = [...collectReferencedMediaKeys(data)];
     let scanned = 0;
     for (const storageKey of storageKeys) {
         const blob = storageKey.startsWith("image:") ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
         const remoteFile = remoteFileMap.get(storageKey);
         if (!blob) {
-            if (remoteFile) files.push(remoteFile);
+            if (!remoteFile) throw new Error(`缺少待同步媒体：${storageKey}`);
+            files.push(remoteFile);
             scanned += 1;
             emitProgress(onProgress, { domain, label: domainLabel(domain), stage: "检查本地媒体", current: scanned, total: storageKeys.length, status: "active" });
             continue;
@@ -322,17 +324,6 @@ function mergeById<T extends { id?: string }>(local: T[], remote: T[], timeKey: 
         if (!current || getTime(item as Record<string, unknown>, timeKey) >= getTime(current as Record<string, unknown>, timeKey)) items.set(id, item);
     });
     return Array.from(items.values()).sort((a, b) => getTime(b as Record<string, unknown>, timeKey) - getTime(a as Record<string, unknown>, timeKey));
-}
-
-function collectStorageKeys(value: unknown, keys = new Set<string>()) {
-    if (typeof value === "string") {
-        if (storageKeyPattern.test(value)) keys.add(value);
-        return [...keys];
-    }
-    if (!value || typeof value !== "object") return [...keys];
-    if ("storageKey" in value && typeof value.storageKey === "string" && storageKeyPattern.test(value.storageKey)) keys.add(value.storageKey);
-    Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectStorageKeys(child, keys)) : collectStorageKeys(item, keys)));
-    return [...keys];
 }
 
 function domainPath(domain: DomainKey, path: string) {

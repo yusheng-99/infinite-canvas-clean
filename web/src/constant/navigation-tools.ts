@@ -6,7 +6,7 @@ export const navigationTools = [
     { slug: "video", label: "视频创作台", icon: Clapperboard },
     { slug: "assets", label: "我的素材", icon: FolderOpen },
     { slug: "generated", label: "生成图库", icon: Images },
-    { slug: "gallery", label: "画廊", icon: Heart },
+    { slug: "gallery", label: "收藏画廊", icon: Heart },
     { slug: "prompts", label: "提示词广场", icon: BookOpen },
 ] as const;
 

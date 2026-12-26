@@ -5,6 +5,7 @@
   "pages": [
     "local-development",
     "canvas-data-structure",
+    "backend-database",
     "api-response"
   ]
 }

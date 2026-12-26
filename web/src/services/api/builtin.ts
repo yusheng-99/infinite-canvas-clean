@@ -1,18 +1,43 @@
 import { nanoid } from "nanoid";
 import { createLocalKvStore } from "@/lib/local-storage-client";
-import { BUILTIN_CHANNELS, RETIRED_BUILTIN_SOURCE_MESSAGE, encodeChannelModel, isRetiredBuiltinModel, modelOptionsFromChannels, useConfigStore, type AiConfig, type BuiltinSource } from "@/stores/use-config-store";
-import { resolveDimensions } from "@/lib/image-resolution";
+import { FIREFLY_CHANNEL, RETIRED_BUILTIN_SOURCE_MESSAGE, isRetiredBuiltinModel, modelOptionsFromChannels, useConfigStore, type AiConfig, type BuiltinSource } from "@/stores/use-config-store";
+import { fireflyImageSettings } from "@/lib/firefly-image";
 import { imageToDataUrl } from "@/services/image-storage";
 import type { ReferenceImage } from "@/types/image";
 import type { VideoGenerationTask } from "./video";
 import type { ImageRequestDetails } from "./image-log";
+import { imageRetryDelayMs, resolveImageRetryLimit } from "./image-retry";
 
 export const INTERNAL_BASE = "/api/internal";
-// Old task journals can still refer to the retired provider, but cannot submit new work.
-export type BuiltinImageTask = { id: string; ids: string[]; source: BuiltinSource | "adobe"; model: string };
-export type BuiltinTaskState = { id: string; status: "queued" | "running" | "success" | "error" | "interrupted"; model: string; mode?: string; error?: string; error_code?: string; error_status?: number; resumable?: boolean; data?: Array<{ url?: string; b64_json?: string }> };
+export type BuiltinImageTask = { id: string; ids: string[]; source: BuiltinSource; model: string };
+export type BuiltinTaskState = { id: string; status: "queued" | "running" | "success" | "error" | "interrupted"; model: string; mode?: string; error?: string; error_code?: string; error_status?: number; resumable?: boolean; retryable?: boolean; retry_after?: number; data?: Array<{ url?: string; b64_json?: string }> };
 export type BuiltinSourceModels = { source: BuiltinSource; name: string; account_count: number; available_accounts: number; image_models: string[]; text_models: string[]; video_models: string[]; warning?: string };
-export type BuiltinAccount = { id: string; email?: string; source_type: string; type?: string; status?: string; quota?: number; image_quota_unknown?: boolean; image_inflight?: number; image_cooldown_seconds?: number; last_refresh_error?: string; last_used_at?: string; has_refresh_token?: boolean; has_password?: boolean };
+export type BuiltinAccount = { id: string; email?: string; status: string; image_inflight: number };
+export type FireflyMode = "browser" | "web" | "api";
+export type FireflyBrowserAction = "show" | "hide" | "reload";
+export type FireflyWebStatus = {
+    enabled: boolean;
+    connected: boolean;
+    ready: boolean;
+    busy: boolean;
+    browser: { enabled: boolean; supported: boolean; running: boolean; visible: boolean; login_required: boolean; error: string };
+};
+
+export function fireflyWebStatus() {
+    return internalRequest<FireflyWebStatus>("/firefly/web/status");
+}
+
+export function setFireflyMode(mode: FireflyMode) {
+    return internalRequest("/settings", {
+        method: "POST",
+        body: JSON.stringify({ firefly_web: mode !== "api", firefly_browser: mode === "browser" }),
+    });
+}
+
+export function controlFireflyBrowser(action: FireflyBrowserAction) {
+    return internalRequest<FireflyWebStatus>("/firefly/browser", { method: "POST", body: JSON.stringify({ action }) });
+}
+
 export class BuiltinRequestError extends Error {
     status: number;
     code?: string;
@@ -20,9 +45,17 @@ export class BuiltinRequestError extends Error {
 }
 
 const taskJournal = createLocalKvStore("builtin_task_references");
-export const savedBuiltinTask = (key: string) => taskJournal.getItem<BuiltinImageTask>(key);
+export async function canvasTaskReferences(projectId: string) {
+    const images = new Map<string, BuiltinImageTask>();
+    const videos = new Map<string, VideoGenerationTask>();
+    const prefix = `${projectId}:`;
+    await taskJournal.iterate<BuiltinImageTask | VideoGenerationTask, void>((task, key) => {
+        if (key.startsWith(prefix)) images.set(key.slice(prefix.length), task as BuiltinImageTask);
+        if (key.startsWith("video:" + prefix)) videos.set(key.slice(prefix.length + 6), task as VideoGenerationTask);
+    });
+    return { images, videos };
+}
 export const clearSavedBuiltinTask = (key: string) => taskJournal.removeItem(key);
-export const savedBuiltinVideoTask = (key: string) => taskJournal.getItem<VideoGenerationTask>(`video:${key}`);
 
 export async function internalRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
     const response = await fetch(INTERNAL_BASE + path, { ...options, credentials: "same-origin", headers: { ...(options.body && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}), ...options.headers } });
@@ -36,24 +69,27 @@ export async function internalRequest<T>(path: string, options: RequestInit = {}
     return payload as T;
 }
 
-export async function syncBuiltinModels(refresh = false) {
-    const payload = await internalRequest<{ sources: BuiltinSourceModels[] }>(`/models?refresh=${refresh}`);
-    const sources = payload.sources.filter((item) => BUILTIN_CHANNELS.some((channel) => channel.builtinSource === item.source));
+export async function syncBuiltinModels() {
+    const payload = await internalRequest<{ sources: BuiltinSourceModels[] }>("/models");
+    const source = payload.sources.find((item) => item.source === FIREFLY_CHANNEL.builtinSource);
+    const firefly = { ...FIREFLY_CHANNEL, models: source?.image_models || [] };
     const store = useConfigStore.getState();
     const config = store.config;
-    const channels = [...config.channels.filter((channel) => !channel.builtinSource && !isRetiredBuiltinModel(encodeChannelModel(channel.id, ""))), ...BUILTIN_CHANNELS.map((channel) => {
-        const models = sources.find((item) => item.source === channel.builtinSource);
-        return { ...channel, models: models ? [...models.image_models, ...models.video_models, ...models.text_models] : [] };
-    })];
+    const channels = [...config.channels.filter((channel) => !channel.builtinSource), firefly];
     const patch: Partial<AiConfig> = { channels, models: modelOptionsFromChannels(channels) };
-    for (const capability of ["image", "video", "text"] as const) {
+    const next = { ...config, channels };
+    for (const capability of ["image", "video", "text", "audio"] as const) {
         const key = `${capability}Models` as const;
-        patch[key] = [...config[key].filter((model) => !isRetiredBuiltinModel(model) && !BUILTIN_CHANNELS.some((channel) => model.startsWith(channel.id + "::"))), ...sources.flatMap((source) => source[`${capability}_models`].map((model) => encodeChannelModel(`builtin-${source.source}`, model)))];
+        const models = config[key].filter((model) => !isRetiredBuiltinModel(model) && !model.startsWith(firefly.id + "::"));
+        if (capability === "image") models.push(...modelOptionsFromChannels([firefly]));
+        patch[key] = models;
         const selected = `${capability}Model` as const;
-        if (!store.isAiConfigReady(config, config[selected])) patch[selected] = patch[key]!.find((model) => store.isAiConfigReady({ ...config, channels }, model)) || config[selected];
+        if (!models.includes(config[selected]) || (capability === "image" && !store.isAiConfigReady(next, config[selected]))) {
+            patch[selected] = models.find((model) => store.isAiConfigReady(next, model)) || models[0] || "";
+        }
     }
     store.updateConfigPatch(patch);
-    return sources;
+    return firefly.models;
 }
 
 export async function builtinTaskStates(ids: string[], signal?: AbortSignal) {
@@ -69,14 +105,27 @@ function delay(ms: number, signal?: AbortSignal) {
     });
 }
 
-export async function waitBuiltinImages(task: BuiltinImageTask, options: { signal?: AbortSignal; resume?: boolean } = {}) {
+type WaitOptions = { signal?: AbortSignal; resume?: boolean };
+
+async function pollBuiltinTasks(task: BuiltinImageTask, options: WaitOptions) {
     const resumed = new Set<string>();
+    let disconnectedAt = 0;
     for (;;) {
         options.signal?.throwIfAborted();
-        const state = await builtinTaskStates(task.ids, options.signal);
-        if (state.items.length === task.ids.length && state.items.every((item) => item.status === "success")) return state.items.flatMap((item) => item.data || []).map((item) => ({ id: nanoid(), dataUrl: item.b64_json ? `data:image/png;base64,${item.b64_json}` : item.url || "" }));
-        if (task.source === "adobe") throw new BuiltinRequestError(RETIRED_BUILTIN_SOURCE_MESSAGE, 410, "builtin_source_removed");
-        if (state.missing_ids.length) throw new BuiltinRequestError("原任务提交结果尚未确认", 404, "submission_uncertain");
+        let state;
+        try {
+            state = await builtinTaskStates(task.ids, options.signal);
+            disconnectedAt = 0;
+        } catch (error) {
+            const transient = error instanceof TypeError || (error instanceof BuiltinRequestError && (error.status >= 500 || [408, 429].includes(error.status)));
+            disconnectedAt ||= Date.now();
+            if (!transient || Date.now() - disconnectedAt >= 120000) throw error;
+            await delay(3000, options.signal);
+            continue;
+        }
+        const complete = !state.missing_ids.length && state.items.length === task.ids.length && state.items.every((item, index) => item.id === task.ids[index]);
+        if (task.source !== "adobe" && !(complete && state.items.every((item) => item.status === "success"))) throw new BuiltinRequestError(RETIRED_BUILTIN_SOURCE_MESSAGE, 410, "builtin_source_removed");
+        if (!complete) throw new BuiltinRequestError("原任务提交结果尚未确认", 404, "submission_uncertain");
         for (const item of state.items) {
             if (item.status === "interrupted" && item.resumable && options.resume && !resumed.has(item.id)) {
                 await internalRequest(`/tasks/${encodeURIComponent(item.id)}/resume`, { method: "POST", signal: options.signal });
@@ -84,49 +133,108 @@ export async function waitBuiltinImages(task: BuiltinImageTask, options: { signa
                 item.status = "running";
             }
         }
-        const failed = state.items.find((item) => item.status === "interrupted") || state.items.find((item) => item.status === "error");
-        if (failed) throw new BuiltinRequestError(failed.error || "生成失败", 409, failed.status === "error" ? "task_failed" : failed.error_code);
+        const interrupted = state.items.find((item) => item.status === "interrupted");
+        if (interrupted) throw new BuiltinRequestError(interrupted.error || "原任务结果尚未确认", interrupted.error_status || 409, interrupted.error_code || "submission_uncertain");
+        if (state.items.every((item) => item.status === "success" || item.status === "error")) return state.items;
         await delay(2000, options.signal);
     }
+}
+
+function imagesFromTasks(items: BuiltinTaskState[], retries = 0) {
+    const failed = items.find((item) => item.status === "error");
+    if (failed) {
+        const message = failed.error || "生成失败";
+        const summary = items.length === 1 && retries ? `${message}，已重试 ${retries} 次` : message;
+        throw new BuiltinRequestError(summary, failed.error_status || 409, "task_failed");
+    }
+    return items.flatMap((item) => item.data || []).map((item) => ({
+        id: nanoid(), dataUrl: item.b64_json ? `data:image/png;base64,${item.b64_json}` : item.url || "",
+    }));
+}
+
+// 打开历史、刷新页面和手动续查都只认已有编号。
+export async function waitBuiltinImages(task: BuiltinImageTask, options: WaitOptions = {}) {
+    return imagesFromTasks(await pollBuiltinTasks(task, options));
 }
 
 export type BuiltinImageOptions = { signal?: AbortSignal; task?: BuiltinImageTask; taskKey?: string; onTask?: (task: BuiltinImageTask | undefined) => void | Promise<void>; onRetry?: (event: { retryCount: number; message: string; nextDelayMs: number }) => void; onRequest?: (request: ImageRequestDetails) => void };
 
 export async function requestBuiltinImages(config: AiConfig, prompt: string, references: ReferenceImage[], mask: ReferenceImage | undefined, options: BuiltinImageOptions = {}) {
-    const wait = async (task: BuiltinImageTask, resume = false) => {
-        try { return await waitBuiltinImages(task, { signal: options.signal, resume }); }
-        catch (error) {
-            if (task.ids.length === 1 && error instanceof BuiltinRequestError && ["task_failed", "task_missing"].includes(error.code || "")) {
-                if (options.taskKey) await taskJournal.removeItem(options.taskKey);
-                await options.onTask?.(undefined);
-            }
-            throw error;
+    const remember = async (task?: BuiltinImageTask) => {
+        if (options.taskKey) {
+            if (task) await taskJournal.setItem(options.taskKey, task);
+            else await clearSavedBuiltinTask(options.taskKey);
         }
+        await options.onTask?.(task);
     };
-    if (options.task) return wait(options.task, true);
+    const finish = async (items: BuiltinTaskState[], retries = 0) => {
+        if (items.length === 1 && items[0].status === "error") await remember();
+        return imagesFromTasks(items, retries);
+    };
+    if (options.task) return finish(await pollBuiltinTasks(options.task, { signal: options.signal, resume: true }));
     const source = config.builtinSource;
-    if (source !== "gpt" && source !== "codex") throw new Error("请选择可用的内置图片渠道");
+    const settings = fireflyImageSettings(config);
+    if (source !== "adobe" || !settings) throw new Error("请选择可用的 Firefly 图片模型");
+    if (settings.error) throw new BuiltinRequestError(settings.error, 400);
+    if (mask) throw new BuiltinRequestError("Firefly 不支持蒙版编辑，请使用外部图片渠道", 400);
+    if (references.length > 10) throw new BuiltinRequestError("参考图最多 10 张", 400);
+    if (references.length && config.model === "firefly-image-4") throw new BuiltinRequestError("Firefly Image 4 仅支持文生图，请换用支持参考图的模型", 400);
     const count = Math.max(1, Math.min(15, Math.floor(Number(config.count) || 1)));
-    const id = nanoid();
-    const task: BuiltinImageTask = { id, ids: Array.from({ length: count }, (_, index) => `${id}-${index}`), source, model: config.model };
-    const size = !config.size || config.size === "auto" ? undefined : config.size.includes(":") ? resolveDimensions(config.imageResolution, config.size) : config.size;
-    if (references.length > 10 || (mask && references.length !== 1)) throw new Error("参考图最多 10 张，蒙版编辑需要恰好 1 张参考图");
+    const { size, resolution, quality } = settings;
     const images = references.length ? await Promise.all(references.map(imageToDataUrl)) : [];
-    const maskUrl = mask ? await imageToDataUrl(mask) : undefined;
-    const body = { client_task_id: id, source: task.source, model: config.model, prompt, n: count, size, quality: config.quality || "auto", ...(images.length ? { images } : {}), ...(maskUrl ? { mask: maskUrl } : {}) };
-    if (options.taskKey) await taskJournal.setItem(options.taskKey, task);
-    await options.onTask?.(task);
+    const params = { source, model: config.model, prompt, size: size === "auto" ? undefined : size, resolution, quality, ...(images.length ? { images } : {}) };
     const path = `/images/${images.length ? "edits" : "generations"}`;
-    try {
-        options.onRequest?.({ method: "POST", url: INTERNAL_BASE + path, body, headers: { "Content-Type": "application/json" } });
-        await internalRequest(path, { method: "POST", body: JSON.stringify(body), signal: options.signal });
-    } catch (error) {
-        if (error instanceof BuiltinRequestError && [400, 401, 403, 413, 422].includes(error.status)) {
-            if (options.taskKey) await taskJournal.removeItem(options.taskKey);
-            await options.onTask?.(undefined);
+    const retryLimit = resolveImageRetryLimit(config);
+    const reviewRetries = Array<number>(count).fill(0);
+    let slots = Array.from({ length: count }, (_, index) => index);
+    let previous: BuiltinImageTask | undefined;
+    for (let attempt = 0; ; attempt++) {
+        options.signal?.throwIfAborted();
+        // 仅替换明确失败的位置，保留成功图的编号与顺序。提交前先保存新编号。
+        const id = nanoid();
+        const ids = previous?.ids.slice() || [];
+        slots.forEach((slot, index) => { ids[slot] = `${id}-${index}`; });
+        const task: BuiltinImageTask = { id: previous?.id || id, ids, source, model: config.model };
+        const body = { ...params, client_task_id: id, n: slots.length };
+        await remember(task);
+        if (options.signal?.aborted) {
+            await remember(count > 1 ? previous : undefined);
+            options.signal.throwIfAborted();
+        }
+        try {
+            options.onRequest?.({ method: "POST", url: INTERNAL_BASE + path, body, headers: { "Content-Type": "application/json" } });
+            await internalRequest(path, { method: "POST", body: JSON.stringify(body), signal: options.signal });
+        } catch (error) {
+            if (error instanceof BuiltinRequestError && [400, 401, 403, 413, 415, 422].includes(error.status)) {
+                await remember(count > 1 ? previous : undefined);
+                throw error;
+            }
+            if (options.signal?.aborted) throw error;
+            // 提交响应丢失也只查询刚保存的编号，不根据网络异常再次生成。
+        }
+        const items = await pollBuiltinTasks(task, { signal: options.signal });
+        if (attempt >= retryLimit) return finish(items, attempt);
+        slots = [];
+        for (const [slot, item] of items.entries()) {
+            if (item.status !== "error" || !item.retryable) continue;
+            // 留空时仅限制 451，每张图单独计数，限流等待和续查不消耗这三个名额。
+            if (item.error_status === 451 && !Number.isFinite(retryLimit)) {
+                if (reviewRetries[slot] >= 3) continue;
+                reviewRetries[slot]++;
+            }
+            slots.push(slot);
+        }
+        if (!slots.length) return finish(items, attempt);
+        const retryCount = attempt + 1;
+        const nextDelayMs = Math.max(imageRetryDelayMs(retryCount), ...slots.map((slot) => (items[slot].retry_after || 0) * 1000));
+        options.onRetry?.({ retryCount, message: items[slots[0]].error || "生成失败", nextDelayMs });
+        try {
+            await delay(nextDelayMs, options.signal);
+        } catch (error) {
+            // 暂停发生在两次提交之间：上一张已明确失败，没有在途任务需要恢复。
+            if (count === 1) await remember();
             throw error;
         }
-        if (options.signal?.aborted) throw error;
+        previous = task;
     }
-    return wait(task);
 }

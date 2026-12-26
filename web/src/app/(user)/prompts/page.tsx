@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, Database, RefreshCw, Search, Sparkles, Star, UploadCloud, UserRound } from "lucide-react";
 import { App, Button, Drawer, Empty, Input, Pagination, Select, Space, Spin, Tag } from "antd";
 import { useNavigate } from "react-router-dom";
@@ -33,6 +33,8 @@ export default function PromptsPage() {
     const [keyword, setKeyword] = useState("");
     const [tags, setTags] = useState<string[]>([]);
     const [page, setPage] = useState(1);
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const authorStart = useRef<HTMLDivElement>(null);
     const [selectedPrompt, setSelectedPrompt] = useState<LibraryPrompt | null>(null);
     const [contributor, setContributor] = useState("");
     const [contributorSection, setContributorSection] = useState("all");
@@ -45,7 +47,13 @@ export default function PromptsPage() {
     useEffect(() => { setContributorPage(1); }, [contributor, contributorSection, contributorTags]);
 
     const scopedPrompts = useMemo(() => filterPrompts(prompts, scope, keyword, tags, favorites, sourceUrl), [favorites, keyword, prompts, scope, sourceUrl, tags]);
-    const availableTags = useMemo(() => collectTags(filterPrompts(prompts, scope, "", [], favorites, sourceUrl)), [favorites, prompts, scope, sourceUrl]);
+    const availableTags = useMemo(() => {
+        const available = collectTags(filterPrompts(prompts, scope, "", [], favorites, sourceUrl));
+        return Array.from(new Set([...available, ...tags]));
+    }, [favorites, prompts, scope, sourceUrl, tags]);
+    useEffect(() => {
+        setPage((current) => Math.min(current, Math.max(1, Math.ceil(scopedPrompts.length / pageSize))));
+    }, [scopedPrompts.length]);
     const pagedPrompts = scopedPrompts.slice((page - 1) * pageSize, page * pageSize);
     const sourceLabel = PROMPT_SOURCES.find((item) => item.value === sourceUrl)?.label || "自定义数据源";
     const authorPrompts = useMemo(() => prompts.filter((item) => (item.contributor || "匿名贡献者") === contributor), [contributor, prompts]);
@@ -66,7 +74,7 @@ export default function PromptsPage() {
     const contribute = () => modal.confirm({ title: "投稿提示词", content: "前往原提示词广场的投稿页面分享你的提示词？", okText: "前往投稿", cancelText: "取消", onOk: () => window.open("https://bmzxdlj.cn", "_blank", "noopener,noreferrer") });
 
     return (
-        <div className="app-page thin-scrollbar">
+        <div ref={scrollRef} className="app-page thin-scrollbar">
             <main className="app-page-container space-y-5">
                 <header className="library-toolbar">
                     <div className="w-full sm:max-w-sm">
@@ -167,15 +175,15 @@ export default function PromptsPage() {
                 )}
                 {scopedPrompts.length > pageSize && (
                     <div className="flex justify-center py-4">
-                        <Pagination responsive current={page} pageSize={pageSize} total={scopedPrompts.length} showSizeChanger={false} onChange={setPage} />
+                        <Pagination responsive current={page} pageSize={pageSize} total={scopedPrompts.length} showSizeChanger={false} onChange={(next) => { setPage(next); scrollRef.current?.scrollTo({ top: 0 }); }} />
                     </div>
                 )}
             </main>
 
             <Drawer open={Boolean(contributor)} onClose={() => setContributor("")} title={<div className="flex items-center gap-3"><span className="grid size-9 place-items-center rounded-full bg-primary text-primary-foreground"><UserRound className="size-4" /></span><div><div className="font-semibold">{contributor}</div><div className="text-xs font-normal text-muted-foreground">{authorPrompts.length} 条投稿</div></div></div>} size={760}>
-                <div className="mb-4 flex flex-wrap gap-2"><Select value={contributorSection} className="min-w-40" options={[{ label: "全部分类", value: "all" }, ...authorSections.map(([value, label]) => ({ value, label }))]} onChange={setContributorSection} /><Select mode="multiple" allowClear maxTagCount="responsive" value={contributorTags} className="min-w-40 flex-1" placeholder="筛选标签" options={authorAvailableTags.map((tag) => ({ label: tag, value: tag }))} onChange={setContributorTags} /></div>
+                <div ref={authorStart} className="mb-4 flex flex-wrap gap-2"><Select value={contributorSection} className="min-w-40" options={[{ label: "全部分类", value: "all" }, ...authorSections.map(([value, label]) => ({ value, label }))]} onChange={setContributorSection} /><Select mode="multiple" allowClear maxTagCount="responsive" value={contributorTags} className="min-w-40 flex-1" placeholder="筛选标签" options={authorAvailableTags.map((tag) => ({ label: tag, value: tag }))} onChange={setContributorTags} /></div>
                 <div className="grid gap-4 sm:grid-cols-2">{pagedAuthorPrompts.map((prompt) => <PromptCard key={prompt.id} prompt={prompt} favorite={isFavorite(prompt)} revealed={revealed.has(prompt.id)} onOpen={() => setSelectedPrompt(prompt)} onFavorite={() => favorite(prompt)} onReveal={() => reveal(prompt)} onContributor={() => undefined} />)}</div>
-                {filteredAuthorPrompts.length > contributorPageSize ? <div className="mt-6 flex justify-center"><Pagination current={contributorPage} pageSize={contributorPageSize} total={filteredAuthorPrompts.length} showSizeChanger={false} onChange={setContributorPage} /></div> : null}
+                {filteredAuthorPrompts.length > contributorPageSize ? <div className="mt-6 flex justify-center"><Pagination responsive current={contributorPage} pageSize={contributorPageSize} total={filteredAuthorPrompts.length} showSizeChanger={false} onChange={(next) => { setContributorPage(next); authorStart.current?.scrollIntoView({ block: "start" }); }} /></div> : null}
             </Drawer>
 
             <PromptDetailDialog prompt={selectedPrompt} favorite={isFavorite(selectedPrompt)} revealed={Boolean(selectedPrompt && revealed.has(selectedPrompt.id))} onClose={() => setSelectedPrompt(null)} onFavorite={() => selectedPrompt && favorite(selectedPrompt)} onReveal={() => selectedPrompt && reveal(selectedPrompt)} onCopy={(value) => copyText(value, "提示词已复制")} onUse={usePrompt} onSave={saveAsset} onContributor={openContributor} />

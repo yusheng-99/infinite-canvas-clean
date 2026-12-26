@@ -1,12 +1,52 @@
 ---
 title: 内置接口响应
-description: GPT 和 Codex 内置接口及历史结果读取
+description: Adobe Firefly 内置生图接口及历史结果读取
 ---
 
 # 内置接口响应
 
 内置接口统一位于 `/api/internal/`，沿用本机来源检查。成功响应使用各接口的数据对象；错误响应使用 HTTP 状态码及 `error.message`，必要时附带 `error.code`，不返回账号凭据。
 
-`GET /api/internal/status` 返回本地服务版本、数据路径和存储后端状态。`GET /api/internal/models` 列出内置 GPT 与 Codex 的文本和图片模型及可用账号数量。
+`GET /api/internal/status` 返回本地服务版本、数据路径和存储后端状态。`GET /api/internal/models` 仅返回 `adobe` 渠道、可用账号数和图片模型。凭据反代没有可用账号时模型列表为空；网页生成模式不依赖账号池。
 
-`POST /api/internal/images/generations` 和 `POST /api/internal/images/edits` 返回任务编号，使用 `GET /api/internal/tasks?ids=...` 查询状态及结果。旧 Adobe 任务不再生成或续查；已有结果仍可读取，未完成的旧任务返回 `builtin_source_removed`。`GET /api/internal/videos/{filename}` 仅用于读取已保存的历史视频，新的生成请使用外部视频渠道。
+`/api/internal/settings` 用 `firefly_web` 和 `firefly_browser` 两个布尔值区分生成方式：均关闭为凭据反代，只开启前者为外部网页，同时开启为内置浏览器。不支持的组合或运行平台返回 400。网页任务排队或生成中，切换方式或重新加载返回 409；隐藏窗口不影响任务。
+
+`GET /api/internal/firefly/web/status` 返回 `enabled`、`connected`、`ready`、`busy`，以及 `browser` 的 `supported`、`enabled`、`running`、`visible`、`login_required` 和 `error`。`login_required` 仅在内置生成页持续出现登录入口，或持续停留在 Adobe 登录页时为真，此时 `ready` 为假。加载中、断网和权限错误本身不作为登录失效依据。接口不返回登录页面地址或账号资料。
+
+`POST /api/internal/firefly/browser` 仅接受 `action` 为 `show`、`hide` 或 `reload`，返回相同状态。仅本机可切换或操作内置浏览器；未启用时操作返回 409。接口不接受自定义网址、脚本或登录资料。
+
+`GET /api/internal/firefly/bridge.user.js` 提供外部网页的本机配对脚本。仅 `POST /api/internal/firefly/web/worker` 接受配对脚本的跨站请求，校验本机主机、来源和配对码。内置浏览器通过 WebView2 消息接单，校验当前生成页及任务归属，仅从指定 HTTPS 图片源下载原图，不跟随重定向。两种网页模式不会同时接单。
+
+`GET /api/internal/settings` 返回网页接单上限 `firefly_web_concurrency`，默认 3。向同一路径 POST 单个字段即可保存，只接受 1～10 的整数，其他值返回 400。该上限在本机各专用页之间共享，独立于凭据模式的账号并发；保存后对后续领单生效，不撤回已领取的任务，也不代表网站额度。
+
+网页任务通过 `poll` 领取，`start` 标记即将提交，`accepted` 携带网页结果编号的 SHA-256 摘要 `receipt` 确认受理，随后才能领取下一张。异步 `result` 必须匹配原任务、标签页及摘要；同一回执、原图传输重试不会重复派发或保存。`defer` 只归还未提交的任务。`heartbeat` 和 `error` 可携带 `retry_after`（秒）暂停新派发，等待结束后自动恢复。
+
+网页确认受理后，专用页可按原编号补查结果，不向画布传递查询地址。脚本通过 `error` 上报明确失败或取消时带 `definitive=true`；`error_status` 表示上游 HTTP 错误码，`retryable` 标识可重试的临时失败。选模未确认、提示词写入失败，或网页请求因模型、提示词、参考图数量不符在实际发送前被拦截时，上报 `definitive=true`、`retryable=true`，由画布按设置补试。同一个网页任务不重复点击。仅未观察到请求不代表未发送；点击后提交状态未明、提交后失联、编号冲突或超时则保留未确认状态，仅影响相关任务，不全局暂停，不自动重发。
+
+`/api/internal/accounts` 支持 GET 查询、POST 验证并保存 Firefly 账号、DELETE 按 `ids` 移除账号。返回的 `items` 只有本地标识、邮箱、状态和在途数。POST 的 `accounts` 包含 `access_token` 和 `x_arp_session_id`，可选 `client_id` 和 `project_id`。验证只读取 Adobe 账号信息，不会提交生图。
+
+`POST /api/internal/images/generations` 和 `POST /api/internal/images/edits` 仅接受 `source: "adobe"`，按 `client_task_id` 和批次下标返回任务编号。编辑支持 1～10 张参考图，不支持蒙版。使用 `GET /api/internal/tasks?ids=...` 查询状态及结果。仅当中断任务的 `resumable` 为真时，使用 `POST /api/internal/tasks/{task_id}/resume` 续查原任务。
+
+仅当任务为 `error` 且返回 `retryable: true` 时，当前发起生成的页面才会按设置补图。补图使用新编号和原参数，只替换失败的位置，等待时间不短于 `retry_after`（秒）。`error_status: 451` 按“生图失败重试次数”处理，留空时每张最多补 3 次，填 0 关闭。查询、下载或回传重试不占用补图次数，打开历史和恢复等待不会重新生成。
+
+图片请求的 `size` 为像素宽高（如 `2560x1088`）或自动；`resolution` 独立传递 `1K`、`2K` 或 `4K`。GPT Image 与 Nano Banana 自动比例不指定宽高，2K 和 4K 仍传分辨率；Firefly Image 4 自动尺寸使用所选档位的正方形。任务返回请求的档位、尺寸和画质，实际像素以图片文件为准。不支持的尺寸、比例或画质在创建任务前返回 400。
+
+已移除渠道保留已完成的结果，未完成的旧任务返回 `builtin_source_removed`。`GET /api/internal/videos/{filename}` 仅用于读取历史视频。
+
+## 本地动作库
+
+- `GET /api/internal/poses` 返回按体系和姿势编号分组的 `items`。每组含 `id`、`name`、`number`、`series`、`category` 和 `views`（实际存在的视角编号 `id`、角度 `angle`）。
+- `GET /api/internal/poses/{pose_id}/{variant}` 只接受索引中的视角编号。白模缩略图和原图为 `preview`、`original`，深度图为 `depth-preview`、`depth`。返回图片文件，支持 ETag 和 304，不接受自定义路径或外部 URL。
+- 未安装、编号或类型不存在、图片缺失返回 404，索引损坏返回 503。沿用内部接口来源检查及错误格式。
+
+## 工作区
+
+下列路径均以 `/api/internal/storage` 为前缀。
+
+- `GET /canvases` 返回 `projects` 摘要数组；`GET /canvases/{id}` 返回 `project` 正文和含 `revision` 的 `summary`。不存在返回 404。
+- `POST /canvases` 接收非空 `changes` 数组。每项为 `project` 和 `expected_revision`（新建为 null），删除提交含 `id/deletedAt` 的标记。仅平移缩放时提交 `id` 和 `viewport`。成功返回 `saved: true` 和变更项目摘要；版本冲突返回 409，整批不写入。
+- `GET /history/{store}` 支持 `page`、`size`（默认 30，最大 100）、`q`、`pending`，返回 `items` 和 `total`。指定 `ids_only=true` 仅返回全部命中编号 `ids`。仅限图片和视频生成记录。
+- `GET /tasks` 分页读取画布节点、生图和视频工作台的任务摘要。支持 `page`（从 1 开始）、`size`（默认 20，最大 50）、`status`（空、`running`、`failed`、`success`）和 `q`（最多 120 字，匹配任务标题、画布名、模型）。返回 `items` 和搜索范围内各状态的 `counts`，没有的状态按 0 计。部分成功或仍需核对的记录列入 `failed`。
+- 摘要中的 `id` 是项目或记录编号，画布另有 `nodeId`；`completed/total` 表示已取得的结果数和总数，`canQuery` 表示有原编号可查，`ready` 和 `queued` 是可选的本机状态。仅查询摘要不会创建、重试或恢复任务，也不返回渠道配置、上游查询地址和媒体正文。
+- `GET /generated` 返回去重的 `items` 和 `total`；首页使用 `limit=6`。
+- `GET /state/{name}?with_revision=true` 及生成记录全量读取会返回同步版本。整批同步写入需传 `expected_revision`。读取或首次导入失败时停止保存和清理；读取错误不表示空工作区。

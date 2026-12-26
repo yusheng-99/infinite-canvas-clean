@@ -1,4 +1,6 @@
 "use client";
+import { MediaTransfer } from "@/components/media-transfer";
+import { CompareButton } from "@/components/image-comparison";
 import { PageSketch } from "@/components/studio-art";
 import { ImageThumbnail } from "@/components/image-thumbnail";
 
@@ -128,6 +130,10 @@ export default function GalleryPage() {
                                         {item.source ? <span className="block truncate text-[11px] text-white/70">{item.source}</span> : null}
                                     </span>
                                 </button>
+                                <div className="absolute top-2 left-2 flex rounded-lg bg-card/95 p-0.5 transition group-focus-within:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0">
+                                    <CompareButton image={item} />
+                                    <MediaTransfer media={item} />
+                                </div>
                                 <button
                                     type="button"
                                     className="absolute right-2 top-2 inline-flex size-7 items-center justify-center rounded-md bg-black/55 text-white backdrop-blur-sm transition hover:bg-destructive group-focus-within:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0"

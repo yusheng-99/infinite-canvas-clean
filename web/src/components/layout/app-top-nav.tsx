@@ -10,7 +10,7 @@ import { StudioMark } from "@/components/studio-art";
 import { navigationTools } from "@/constant/navigation-tools";
 import { cn } from "@/lib/utils";
 import { useBuiltinStore } from "@/stores/use-builtin-store";
-import { modelOptionName, useConfigStore } from "@/stores/use-config-store";
+import { modelOptionName, resolveModelChannel, useConfigStore } from "@/stores/use-config-store";
 import { AppConfigModal } from "./app-config-modal";
 import { CommandPalette } from "./command-palette";
 import { GitHubLink } from "./github-link";
@@ -26,7 +26,8 @@ export function AppTopNav() {
     const canvasId = useMatch("/canvas/:id")?.params.id;
     const [lastCanvasId, setLastCanvasId] = useState<string>();
     const targetId = canvasId ?? lastCanvasId;
-    const canResume = useCanvasStore((state) => Boolean(targetId && state.hydrated && state.projects.some((p) => p.id === targetId)));
+    const deleting = useCanvasUiStore((state) => state.pendingDeletions.some((batch) => batch.projects.some((project) => project.id === targetId)));
+    const canResume = useCanvasStore((state) => Boolean(targetId && state.hydrated && state.projects.some((p) => p.id === targetId))) && !deleting;
     const canvasHref = canResume && targetId ? `/canvas/${encodeURIComponent(targetId)}` : "/canvas";
     const hidden = useCanvasUiStore((state) => state.desktopSidebarHidden);
     const mobileNavOpen = useCanvasUiStore((state) => state.mobileNavOpen);
@@ -34,12 +35,19 @@ export function AppTopNav() {
     const [commandOpen, setCommandOpen] = useState(false);
     const [collapsed, setCollapsed] = useState(() => localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1");
     const reachable = useBuiltinStore((state) => state.reachable);
+    const webPending = useBuiltinStore((state) => state.webPending);
+    const browserMode = useBuiltinStore((state) => state.web?.browser?.enabled);
+    const loginRequired = useBuiltinStore((state) => state.web?.browser?.login_required);
     const openConfig = useConfigStore((state) => state.openConfigDialog);
     const config = useConfigStore((state) => state.config);
-    const channels = config.channels.filter((channel) => channel.models.length && (channel.builtinSource ? reachable : channel.baseUrl.trim() && channel.apiKey.trim()));
+    const channels = config.channels.filter((channel) => channel.models.length && (channel.builtinSource ? reachable && !webPending : channel.baseUrl.trim() && channel.apiKey.trim()));
     const title = navigationTools.find((tool) => tool.slug === pathname.split("/")[1])?.label ?? "工作台";
-    const status = reachable ? "内置服务在线" : "内置服务未连接";
-    const model = config.imageModel ? modelOptionName(config.imageModel) : "未选生图模型";
+    const selectedModel = pathname === "/video" ? config.videoModel : config.imageModel;
+    const channel = resolveModelChannel(config, selectedModel);
+    const configured = channel && channels.includes(channel);
+    const status = !channels.length ? "配置生成渠道" : configured ? modelOptionName(selectedModel) : "当前模型未配置";
+    const pendingLabel = loginRequired ? "Firefly 需要重新登录" : browserMode ? "内置浏览器未就绪" : "Firefly 网页未就绪";
+    const service = !reachable ? "内置服务未连接" : webPending ? pendingLabel : "内置服务在线";
 
     useEffect(() => {
         if (canvasId && canResume) setLastCanvasId(canvasId);
@@ -98,15 +106,15 @@ export function AppTopNav() {
                     <button
                         type="button"
                         onClick={() => openConfig(false)}
-                        title={`${status} · ${channels.length} 个可用渠道 · ${model}`}
+                        title={`${status} · ${channels.length} 个已配置渠道 · ${service}`}
                         className={cn("flex items-center rounded-xl text-left transition hover:bg-secondary", collapsed ? "h-10 justify-center" : "gap-2.5 border border-border bg-card px-3 py-3 shadow-[var(--paper-shadow)]")}
                     >
-                        <span className={cn("size-2 shrink-0 rounded-full ring-4", reachable ? "bg-emerald-500 ring-emerald-500/10" : "bg-amber-500 ring-amber-500/10")} />
+                        <span className={cn("size-2 shrink-0 rounded-full ring-4", configured ? "bg-emerald-500 ring-emerald-500/10" : "bg-amber-500 ring-amber-500/10")} />
                         {!collapsed && (
                             <>
                                 <span className="min-w-0 flex-1">
                                     <span className="block text-[13px] font-medium">{status}</span>
-                                    <span className="mt-1 block truncate text-[11px] text-muted-foreground">{channels.length} 渠道 · {model}</span>
+                                    <span className="mt-1 block truncate text-[11px] text-muted-foreground">{service} · {channels.length} 渠道</span>
                                 </span>
                                 <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
                             </>

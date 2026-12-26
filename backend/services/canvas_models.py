@@ -1,61 +1,81 @@
 from __future__ import annotations
 
-import hashlib
+from fastapi import HTTPException
+
 from services.account_service import account_service
-from services.openai_backend_api import CODEX_RESPONSES_MODEL, OpenAIBackendAPI
-from utils.helper import CODEX_IMAGE_MODEL, split_image_model
+from services.config import config
 
-_gpt_text_models: list[str] = []
-_gpt_pool_fingerprint = ""
+# 展示名和 Firefly 网页的 modelId / modelVersion 并不总是一致。
+IMAGE_MODELS = {
+    "firefly-gpt-image-2.6-sunburst": ("gpt-image", "gpt-image-2.6-aurora"),
+    "firefly-gpt-image-2.6-flare": ("gpt-image", "gpt-image-2.6-star-swirl"),
+    "firefly-gpt-image-2.5-sunburst": ("gpt-image", "gpt-image-2.5-prism"),
+    "firefly-gpt-image-2.5-flare": ("gpt-image", "gpt-image-2.5-flare"),
+    "firefly-gpt-image-2": ("gpt-image", "2"),
+    "firefly-image-4": ("firefly-image", "image4_standard"),
+    "firefly-nano-banana-pro": ("gemini-flash", "nano-banana-2"),
+    "firefly-nano-banana2": ("gemini-flash", "nano-banana-3"),
+}
+
+DETAIL_LEVELS = {"auto": 3, "low": 1, "medium": 3, "high": 5, "xhigh": 7, "max": 9}
+GEMINI_RATIOS = [(1, 1), (16, 9), (9, 16), (4, 3), (3, 4), (3, 2), (2, 3), (4, 5), (5, 4), (21, 9)]
 
 
-def account_source(account: dict) -> str:
-    source = account_service._normalize_source_type(account.get("source_type"))
-    return "codex" if source == "codex" else "gpt"
-
-
-def list_models(refresh: bool = False) -> dict:
-    global _gpt_text_models, _gpt_pool_fingerprint
+def list_models() -> dict:
     accounts = account_service.list_accounts()
-    groups = []
-    for source, name in (("gpt", "内置 GPT"), ("codex", "内置 Codex")):
-        pool = [item for item in accounts if account_source(item) == source]
-        healthy = [item for item in pool if item.get("status") not in {"禁用", "异常", "限流"}]
-        image_accounts = [item for item in healthy if account_service._is_image_account_available(item)]
-        image_models, text_models = [], []
-        warning = ""
-        if source == "codex" and healthy:
-            text_models = [CODEX_RESPONSES_MODEL]
-            plans = {account_service._normalize_account_type(item.get("type")) for item in image_accounts}
-            if plans & {"Plus", "Pro", "Team"}:
-                image_models = [CODEX_IMAGE_MODEL, *(f"{plan.lower()}-{CODEX_IMAGE_MODEL}" for plan in sorted(plans & {"Plus", "Pro", "Team"}))]
-        elif source == "gpt" and healthy:
-            fingerprint = hashlib.sha256("\0".join(sorted(str(item.get("access_token") or "") for item in healthy)).encode()).hexdigest()
-            if fingerprint != _gpt_pool_fingerprint:
-                _gpt_text_models = []
-                _gpt_pool_fingerprint = fingerprint
-            text_models = _gpt_text_models or ["auto"]
-            if image_accounts:
-                image_models = ["gpt-image-2"]
-            if refresh:
-                backend = OpenAIBackendAPI(str(healthy[0].get("access_token") or ""))
-                try:
-                    _gpt_text_models = [item["id"] for item in backend.list_models().get("data", []) if item.get("id")]
-                    text_models = _gpt_text_models or ["auto"]
-                except Exception:
-                    warning = "GPT 上游模型列表暂不可读，保留 auto 和已有图片模型"
-                finally:
-                    backend.close()
-        groups.append({"source": source, "name": name, "account_count": len(pool), "available_accounts": len(healthy), "image_models": image_models, "video_models": [], "text_models": text_models, "warning": warning})
-    return {"sources": groups}
+    available = sum(item["status"] == "正常" for item in accounts)
+    return {"sources": [{
+        "source": "adobe",
+        "name": "Adobe Firefly",
+        "account_count": len(accounts),
+        "available_accounts": available,
+        "image_models": list(IMAGE_MODELS) if config.firefly_web or available else [],
+        "video_models": [],
+        "text_models": [],
+    }]}
 
 
-def validate_model(source: str, model: str, capability: str) -> None:
-    _, image_model = split_image_model(model)
-    supported = (
-        source == "codex" and (image_model == CODEX_IMAGE_MODEL if capability == "image" else capability == "text" and model == CODEX_RESPONSES_MODEL)
-        or source == "gpt" and (image_model == "gpt-image-2" if capability == "image" else capability == "text" and bool(model))
-    )
-    if not supported:
-        from fastapi import HTTPException
-        raise HTTPException(400, "所选模型不属于该内置渠道，或不支持当前生成类型")
+def validate_model(model: str, *, editing: bool = False) -> None:
+    if model not in IMAGE_MODELS:
+        raise HTTPException(400, "请选择 Adobe Firefly 图片模型")
+    if editing and model == "firefly-image-4":
+        raise HTTPException(400, "Firefly Image 4 仅支持文生图，请换用支持参考图的模型")
+
+
+def image_parameters(model: str, size: str | None, resolution: str | None, quality: str) -> dict:
+    family, version = IMAGE_MODELS[model]
+    gpt26 = version.startswith("gpt-image-2.6")
+    params = {}
+    if family == "gpt-image":
+        detail = DETAIL_LEVELS.get(quality)
+        if detail is None:
+            raise HTTPException(400, "当前 Firefly 模型不支持该画质，请重新选择")
+        params["generationSettings"] = {"detailLevel": detail}
+
+    if size and size != "auto":
+        width, height = map(int, size.lower().split("x"))
+        short, long = sorted((width, height))
+        pixels = width * height
+        if family == "gpt-image":
+            if short < 64 or long > 3840 or pixels > 8_294_400:
+                raise HTTPException(400, "GPT Image 每边需为 64～3840 像素，总像素不能超过 8,294,400")
+            if gpt26 and (short < 480 or long > 3 * short or width % 16 or height % 16 or pixels < 655_360):
+                raise HTTPException(400, "GPT Image 2.6 宽高需为 16 的倍数，短边至少 480，总像素至少 655,360，长短边比不超过 3:1")
+        elif short < 64 or long > 4096:
+            raise HTTPException(400, "Firefly 图片宽高需为 64～4096 像素")
+        params["size"] = {"width": width, "height": height}
+        if not resolution:
+            resolution = "1K" if long <= 1536 else "2K" if long <= 2560 else "4K"
+        if family == "gemini-flash":
+            # 允许预设的 16 像素取整误差，但不要把不支持的比例改成另一种比例。
+            ratio = next((f"{w}:{h}" for w, h in GEMINI_RATIOS if abs(width * h / (height * w) - 1) < 0.01), None)
+            if not ratio:
+                raise HTTPException(400, "Nano Banana 不支持该宽高比，请选择可用预设")
+            params["modelSpecificPayload"] = {"aspectRatio": ratio}
+
+    if family == "firefly-image":
+        edge = {"2K": 2048, "4K": 2880}.get(resolution, 1024)
+        params.setdefault("size", {"width": edge, "height": edge})
+    elif resolution in {"2K", "4K"}:
+        params["outputResolution"] = resolution
+    return params

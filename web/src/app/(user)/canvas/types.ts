@@ -34,6 +34,8 @@ export type CanvasNodeMetadata = {
     fontSize?: number;
     generationMode?: CanvasGenerationMode;
     generationType?: CanvasImageGenerationType;
+    generatedAt?: number;
+    generationStartedAt?: number;
     model?: string;
     size?: string;
     imageResolution?: string;
@@ -52,6 +54,8 @@ export type CanvasNodeMetadata = {
     audioSpeed?: string;
     audioInstructions?: string;
     references?: string[];
+    poseOnly?: boolean;
+    poseReferenceIndexes?: number[];
     naturalWidth?: number;
     naturalHeight?: number;
     freeResize?: boolean;

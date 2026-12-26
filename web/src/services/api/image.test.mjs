@@ -3,8 +3,21 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import axios from "axios";
 
+// 日志异步写入独立存储，不应占用上游请求的 mock 响应。
+const logStore = `export function createLocalKvStore() {
+    const items = new Map();
+    return {
+        setItem: (key, value) => items.set(key, value),
+        iterate: (visit) => items.forEach(visit),
+        removeItem: (key) => items.delete(key),
+        clear: () => items.clear(),
+    };
+}`;
 registerHooks({
     resolve(specifier, context, nextResolve) {
+        if (specifier === "@/lib/local-storage-client" && context.parentURL?.endsWith("/image-log.ts")) {
+            return { url: "data:text/javascript," + encodeURIComponent(logStore), shortCircuit: true };
+        }
         if (specifier.startsWith("@/")) specifier = new URL(`../../${specifier.slice(2)}.ts`, import.meta.url).href;
         if (["./model-script", "./builtin", "./image-retry", "./image-log"].includes(specifier)) specifier += ".ts";
         return nextResolve(specifier, context);
@@ -46,7 +59,7 @@ test("固定官方渠道恢复后保留密钥和模型，并固定官方名称�
     const changed = createModelChannel({ ...OPENAI_CHANNEL, name: "改名", baseUrl: "https://proxy.example", apiFormat: "gemini", apiKey: "official-key", models: ["gpt-image-2.6-sunburst"] });
     const normalized = normalizeAiConfig({ channels: [custom, changed] });
     assert.equal(normalized.channels.filter((channel) => !channel.builtinSource).length, 2);
-    assert.equal(normalized.channels.filter((channel) => channel.builtinSource).length, 3);
+    assert.deepEqual(normalized.channels.map((channel) => channel.builtinSource).filter(Boolean), ["adobe"]);
     assert.deepEqual(normalized.channels[1], { ...OPENAI_CHANNEL, apiKey: "official-key", models: ["gpt-image-2.6-sunburst"], modelScripts: {} });
 });
 
@@ -64,6 +77,18 @@ test("固定官方渠道文生图和蒙版编辑发送 low，使用对应渠道�
     assert.equal(requests[1].body.get("moderation"), "low");
     assert.equal(requests[1].body.get("mask").name, "reference.png");
     for (const request of requests) assert.equal(request.options.headers.Authorization, "Bearer official-key");
+});
+
+test("请求日志记录完成状态，不保存密钥和原始图片", async () => {
+    const { logImageRequest, readImageLogs } = await import("./image-log.ts");
+    await logImageRequest(config, "日志脱敏", 1, false, async (_, record) => {
+        record({ method: "POST", url: "https://example.invalid?key=sample-key", headers: { Authorization: "Bearer sample-key" }, body: { image: dataUrl } });
+    });
+    await new Promise(setImmediate);
+    const log = (await readImageLogs()).find((entry) => entry.prompt === "日志脱敏");
+    assert.equal(log.status, "成功");
+    assert.equal(log.requests.length, 1);
+    assert.doesNotMatch(JSON.stringify(log), /sample-key|aW1hZ2U=/);
 });
 
 test("官方渠道自定义生图模板透传固定审核参数", async (t) => {
@@ -194,10 +219,11 @@ test("流式请求收到普通 JSON 成图时直接使用响应，不重新请�
 
 test("画布预览只存内存，清除后不保留图片数据", async () => {
     const { useCanvasStore } = await import("../../app/(user)/canvas/stores/use-canvas-store.ts");
-    useCanvasStore.persist.setOptions({ storage: undefined });
+    const before = useCanvasStore.getState().opened;
     useCanvasStore.getState().setImagePreview("node", dataUrl);
     assert.equal(useCanvasStore.getState().imagePreviews.node, dataUrl);
-    assert.equal(Object.hasOwn(useCanvasStore.persist.getOptions().partialize(useCanvasStore.getState()), "imagePreviews"), false);
+    assert.equal(useCanvasStore.getState().opened, before);
+    assert.deepEqual(useCanvasStore.getState().saves, {});
     useCanvasStore.getState().setImagePreview("node");
     assert.deepEqual(useCanvasStore.getState().imagePreviews, {});
 });

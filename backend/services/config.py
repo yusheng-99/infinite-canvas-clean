@@ -14,6 +14,7 @@ DATA_DIR = Path(os.environ.get("CANVAS_DATA_DIR") or BASE_DIR.parent / "data/bac
 CONFIG_FILE = DATA_DIR / "config.json"
 VERSION_FILE = BASE_DIR.parent / "VERSION"
 BACKUP_STATE_FILE = DATA_DIR / "backup_state.json"
+MAX_WEB_CONCURRENCY = 10
 
 DEFAULT_BACKUP_INCLUDE = {
     "config": True,
@@ -321,12 +322,27 @@ class ConfigStore:
     def _load(self) -> dict[str, object]:
         return _read_json_object(self.path, name="config.json")
 
-    def _save(self) -> None:
-        self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    def _save(self, data: dict[str, object]) -> None:
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(self.path)
 
     @property
     def accounts_file(self) -> Path:
         return DATA_DIR / "accounts.json"
+
+    @property
+    def firefly_web(self) -> bool:
+        return self.data.get("firefly_web") is True
+
+    @property
+    def firefly_browser(self) -> bool:
+        return self.firefly_web and self.data.get("firefly_browser") is True
+
+    @property
+    def firefly_web_concurrency(self) -> int:
+        value = self.data.get("firefly_web_concurrency")
+        return value if type(value) is int and 1 <= value <= MAX_WEB_CONCURRENCY else 3
 
     @property
     def refresh_account_interval_minute(self) -> int:
@@ -501,6 +517,7 @@ class ConfigStore:
         data["image_poll_interval_secs"] = self.image_poll_interval_secs
         data["image_poll_initial_wait_secs"] = self.image_poll_initial_wait_secs
         data["image_account_concurrency"] = self.image_account_concurrency
+        data["firefly_web_concurrency"] = self.firefly_web_concurrency
         data.pop("firefly_burst_capacity", None)
         data.pop("firefly_token_refill_secs", None)
         data["image_parallel_generation"] = self.image_parallel_generation
@@ -568,8 +585,8 @@ class ConfigStore:
                     incoming_runtime["_existing_cf_clearance"] = previous_clearance.get("cf_clearance")
             next_data["proxy_runtime"] = _normalize_proxy_runtime_settings(incoming_runtime)
         next_data.pop("backup_state", None)
+        self._save(next_data)
         self.data = next_data
-        self._save()
         return self.get()
 
     def get_backup_settings(self) -> dict[str, object]:

@@ -16,6 +16,9 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
         algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
         cssVar: { key: dark ? "infinite-canvas-dark" : "infinite-canvas-light" },
         token: {
+            // 与工作台 Tailwind 的 lg、xl 分栏同步。
+            screenMDMax: 1023, screenLG: 1024, screenLGMin: 1024, screenLGMax: 1279,
+            screenXL: 1280, screenXLMin: 1280,
             colorPrimary: primary,
             colorPrimaryHover: hover,
             colorPrimaryBg: toolbar.activeBg,

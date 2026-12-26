@@ -8,13 +8,12 @@ dependencies = [
     "curl-cffi>=0.15.0",
     "fastapi>=0.136.0",
     "pillow>=12.2.0",
-    "pybase64>=1.4.3",
     "python-multipart>=0.0.26",
-    "tiktoken>=0.12.0",
     "uvicorn>=0.44.0",
     "sqlalchemy>=2.0.0",
     "psycopg2-binary>=2.9.0",
     "gitpython>=3.1.0",
+    "dotnet-webview2-winforms>=1.0.4402.50 ; python_full_version < '3.16' and sys_platform == 'win32'",
 ]
 
 [dependency-groups]

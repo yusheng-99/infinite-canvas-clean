@@ -1,31 +1,25 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { App, Button, Input, Segmented, Select } from "antd";
 import { Download, FileUp, LayoutGrid, List, Plus, Search, Trash2, Workflow } from "lucide-react";
 
 import { PageSketch } from "@/components/studio-art";
-import { readZip } from "@/lib/zip";
-import { setMediaBlob } from "@/services/file-storage";
-import { setImageBlob } from "@/services/image-storage";
-import { CanvasDeleteProjectsDialog } from "./components/canvas-delete-projects-dialog";
+import { useCreateCanvas, useExportCanvas } from "./use-canvas-projects";
 import { CanvasProjectCard } from "./components/canvas-project-card";
-import type { CanvasExportFile } from "./export-types";
-import { useCanvasStore } from "./stores/use-canvas-store";
-import { useCanvasUiStore } from "./stores/use-canvas-ui-store";
-import { exportCanvasProjects } from "./utils/canvas-export";
+import { createCanvasProjects, useCanvasStore } from "./stores/use-canvas-store";
+import { useCanvasUiStore, useVisibleCanvasProjects } from "./stores/use-canvas-ui-store";
+import { readCanvasPackage } from "./utils/canvas-export";
 
 type SortOption = "updated-desc" | "updated-asc" | "title-asc" | "nodes-desc";
 
 export default function CanvasPage() {
     const { message } = App.useApp();
-    const navigate = useNavigate();
     const inputRef = useRef<HTMLInputElement>(null);
     const hydrated = useCanvasStore((state) => state.hydrated);
-    const projects = useCanvasStore((state) => state.projects);
-    const createProject = useCanvasStore((state) => state.createProject);
-    const importProject = useCanvasStore((state) => state.importProject);
+    const projects = useVisibleCanvasProjects();
+    const createProject = useCreateCanvas();
+    const exportCanvas = useExportCanvas();
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
     const removeSelectedIds = useCanvasUiStore((state) => state.removeSelectedProjectIds);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
@@ -34,10 +28,7 @@ export default function CanvasPage() {
     const [sortBy, setSortBy] = useState<SortOption>("updated-desc");
     const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
 
-    const enterProject = (id: string) => {
-        navigate(`/canvas/${id}`);
-    };
-    const createAndEnter = () => enterProject(createProject(`无限画布 ${projects.length + 1}`));
+    const createAndEnter = () => void createProject();
 
     const filteredProjects = useMemo(() => {
         let result = [...projects];
@@ -49,33 +40,23 @@ export default function CanvasPage() {
             if (sortBy === "updated-desc") return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
             if (sortBy === "updated-asc") return new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime();
             if (sortBy === "title-asc") return a.title.localeCompare(b.title, "zh-CN");
-            if (sortBy === "nodes-desc") return b.nodes.length - a.nodes.length;
+            if (sortBy === "nodes-desc") return b.nodeCount - a.nodeCount;
             return 0;
         });
         return result;
     }, [projects, searchQuery, sortBy]);
 
+    const visibleIds = useMemo(() => new Set(filteredProjects.map((project) => project.id)), [filteredProjects]);
+    const hiddenCount = selectedIds.filter((id) => !visibleIds.has(id)).length;
+
     const importCanvas = async (file?: File) => {
         if (!file) return;
         try {
-            const zip = await readZip(file);
-            const projectFile = zip.get("projects.json");
-            if (!projectFile) throw new Error("missing projects.json");
-            const data = JSON.parse(await projectFile.text()) as CanvasExportFile;
-            await Promise.all(
-                data.projects.flatMap((project) =>
-                    project.files.map(async (item) => {
-                        const blob = zip.get(item.path);
-                        if (!blob) return;
-                        const typedBlob = blob.type ? blob : blob.slice(0, blob.size, item.mimeType);
-                        await (item.storageKey.startsWith("image:") ? setImageBlob(item.storageKey, typedBlob) : setMediaBlob(item.storageKey, typedBlob));
-                    }),
-                ),
-            );
-            data.projects.forEach((item) => importProject(item.project));
-            message.success(`已导入 ${data.projects.length} 个画布`);
-        } catch {
-            message.error("导入失败，请选择有效的画布压缩包");
+            const projects = await readCanvasPackage(file);
+            await createCanvasProjects(projects);
+            message.success(`已导入 ${projects.length} 个画布`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "导入失败，请选择有效的画布压缩包");
         } finally {
             if (inputRef.current) inputRef.current.value = "";
         }
@@ -105,8 +86,13 @@ export default function CanvasPage() {
                         {selectedIds.length ? (
                             <div className="flex flex-wrap items-center gap-2 text-sm">
                                 <button className="mr-1 text-primary" type="button" onClick={() => removeSelectedIds(selectedIds)}>取消选择 ({selectedIds.length})</button>
-                                <Button icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects(projects.filter((project) => selectedIds.includes(project.id)), `无限画布-${selectedIds.length}个项目`)}>导出</Button>
+                                <Button icon={<Download className="size-4" />} onClick={() => void exportCanvas(projects.filter((project) => selectedIds.includes(project.id)))}>导出</Button>
                                 <Button danger icon={<Trash2 className="size-4" />} onClick={() => setDeleteIds(selectedIds)}>删除</Button>
+                                {hiddenCount > 0 && (
+                                    <span role="status" className="basis-full text-xs text-muted-foreground">
+                                        已选中 {selectedIds.length} 个画布，其中 {hiddenCount} 个不在当前搜索结果中。
+                                    </span>
+                                )}
                             </div>
                         ) : (
                             <span className="text-sm text-muted-foreground">{searchQuery.trim() ? "搜索结果" : "全部画布"} · {filteredProjects.length}</span>
@@ -161,7 +147,6 @@ export default function CanvasPage() {
             </div>
 
             <input ref={inputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void importCanvas(event.target.files?.[0])} />
-            <CanvasDeleteProjectsDialog />
         </main>
     );
 }

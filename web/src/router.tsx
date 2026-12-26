@@ -2,29 +2,22 @@ import { createBrowserRouter } from "react-router-dom";
 
 import UserLayout from "@/app/(user)/layout";
 import HomePage from "@/app/(user)/page";
-import CanvasPage from "@/app/(user)/canvas/page";
-import CanvasProjectPage from "@/app/(user)/canvas/[id]/page";
-import ImagePage from "@/app/(user)/image/page";
-import VideoPage from "@/app/(user)/video/page";
-import AssetsPage from "@/app/(user)/assets/page";
-import GeneratedPage from "@/app/(user)/generated/page";
-import GalleryPage from "@/app/(user)/gallery/page";
-import PromptsPage from "@/app/(user)/prompts/page";
 import NotFound from "@/app/not-found";
 
 export const router = createBrowserRouter([
     {
         element: <UserLayout />,
+        hydrateFallbackElement: <div role="status" className="grid h-dvh place-items-center bg-background text-sm text-muted-foreground">正在加载…</div>,
         children: [
             { path: "/", element: <HomePage /> },
-            { path: "/canvas", element: <CanvasPage /> },
-            { path: "/canvas/:id", element: <CanvasProjectPage /> },
-            { path: "/image", element: <ImagePage /> },
-            { path: "/video", element: <VideoPage /> },
-            { path: "/assets", element: <AssetsPage /> },
-            { path: "/generated", element: <GeneratedPage /> },
-            { path: "/gallery", element: <GalleryPage /> },
-            { path: "/prompts", element: <PromptsPage /> },
+            { path: "/canvas", lazy: async () => ({ Component: (await import("@/app/(user)/canvas/page")).default }) },
+            { path: "/canvas/:id", lazy: async () => ({ Component: (await import("@/app/(user)/canvas/[id]/page")).default }) },
+            { path: "/image", lazy: async () => ({ Component: (await import("@/app/(user)/image/page")).default }) },
+            { path: "/video", lazy: async () => ({ Component: (await import("@/app/(user)/video/page")).default }) },
+            { path: "/assets", lazy: async () => ({ Component: (await import("@/app/(user)/assets/page")).default }) },
+            { path: "/generated", lazy: async () => ({ Component: (await import("@/app/(user)/generated/page")).default }) },
+            { path: "/gallery", lazy: async () => ({ Component: (await import("@/app/(user)/gallery/page")).default }) },
+            { path: "/prompts", lazy: async () => ({ Component: (await import("@/app/(user)/prompts/page")).default }) },
         ],
     },
     { path: "*", element: <NotFound /> },

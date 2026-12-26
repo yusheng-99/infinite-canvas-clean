@@ -1,5 +1,6 @@
 import { nanoid } from "nanoid";
 import { createLocalKvStore } from "@/lib/local-storage-client";
+import { fireflyImageSettings } from "@/lib/firefly-image";
 import { resolveModelChannel, type AiConfig } from "@/stores/use-config-store";
 
 export type ImageRequestDetails = { method: string; url: string; body?: unknown; headers?: unknown; params?: unknown };
@@ -14,7 +15,8 @@ export async function clearImageLogs() { await logs.clear(); }
 export async function logImageRequest<T>(config: AiConfig, prompt: string, references: number, mask: boolean, action: (onRetry: (event: { retryCount: number; message: string; nextDelayMs: number }) => void, onRequest: (request: ImageRequestDetails) => void) => Promise<T>, onRetry?: (event: { retryCount: number; message: string; nextDelayMs: number }) => void) {
     const channel = resolveModelChannel(config, config.model || config.imageModel);
     const clean = (text: string) => (channel?.apiKey ? text.split(channel.apiKey).join("[已隐藏]") : text).replace(/(bearer\s+)[^\s,]+/gi, "$1[已隐藏]").replace(/((?:api[_-]?key|token|cookie|authorization|arp)["'=:\s]+)[^\s,;&"}]+/gi, "$1[已隐藏]");
-    const item: ImageLog = { id: nanoid(), time: Date.now(), model: config.model || config.imageModel, channel: channel?.name || "未知渠道", mode: references ? "参考图编辑" : "文生图", prompt, size: config.size, resolution: config.imageResolution, quality: config.quality, count: config.count, references, mask, status: "生成中", requests: [], retries: [] };
+    const quality = fireflyImageSettings(config)?.quality || config.quality;
+    const item: ImageLog = { id: nanoid(), time: Date.now(), model: config.model || config.imageModel, channel: channel?.name || "未知渠道", mode: references ? "参考图编辑" : "文生图", prompt, size: config.size, resolution: config.imageResolution, quality, count: config.count, references, mask, status: "生成中", requests: [], retries: [] };
     let pending = Promise.resolve();
     const save = () => { const snapshot = structuredClone(item); pending = pending.then(async () => { await logs.setItem(item.id, snapshot); await Promise.all((await readImageLogs()).slice(200).map((old) => logs.removeItem(old.id))); }).catch(() => {}); };
     save();

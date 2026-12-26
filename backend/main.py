@@ -14,8 +14,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from api import accounts, internal
-from api.support import public_result, resolve_web_asset, start_limited_account_watcher
+from api.support import public_result, resolve_web_asset
 from services.config import CONFIG_FILE, DATA_DIR, config
+from services.firefly_browser import firefly_browser
+from services.firefly_web import firefly_web
 from services.image_service import start_image_cleanup_scheduler
 from services.image_task_service import image_task_service
 
@@ -28,7 +30,8 @@ def create_app(*, background: bool = True) -> FastAPI:
         stop = Event()
         threads = []
         if background:
-            threads = [start_limited_account_watcher(stop), start_image_cleanup_scheduler(stop)]
+            threads = [start_image_cleanup_scheduler(stop)]
+            firefly_browser.sync()
             image_task_service.start()
         try:
             yield
@@ -36,6 +39,7 @@ def create_app(*, background: bool = True) -> FastAPI:
             stop.set()
             if background:
                 image_task_service.stop()
+                firefly_browser.stop()
             for thread in threads:
                 thread.join(timeout=1)
 
@@ -65,7 +69,12 @@ def create_app(*, background: bool = True) -> FastAPI:
         origin = request.headers.get("origin")
         same_origin = not origin or (urlsplit(origin).scheme, urlsplit(origin).netloc) == (request.url.scheme, request.headers.get("host"))
         cross_site = request.headers.get("sec-fetch-site", "").lower() in {"cross-site", "same-site"}
-        if not same_origin or cross_site:
+        # 只有专用的本机脚本回传入口接受跨站请求，且必须携带本实例签发的配对码。
+        if request.url.path == PREFIX + "/firefly/web/worker" and request.method == "POST":
+            script_origin = origin in {None, "null", "https://firefly.adobe.com"} or urlsplit(origin).scheme in {"chrome-extension", "moz-extension"}
+            if request.url.hostname not in {"localhost", "127.0.0.1", "::1"} or not (same_origin or script_origin) or not firefly_web.authorized(request.headers.get("x-canvas-bridge", "")):
+                return JSONResponse({"error": {"message": "Firefly 网页脚本未配对，请从本机画布重新安装"}}, 403)
+        elif not same_origin or cross_site:
             return JSONResponse({"error": {"message": "不接受此来源的内部接口请求"}}, 403)
         try:
             response = await call_next(request)
@@ -76,6 +85,7 @@ def create_app(*, background: bool = True) -> FastAPI:
         is_storage_file_read = request.method in {"GET", "HEAD"} and (
             request.url.path.startswith(PREFIX + "/storage/media/")
             or request.url.path.startswith(PREFIX + "/storage/thumbnail/")
+            or request.url.path.startswith(PREFIX + "/poses/")
         )
         response.headers["cache-control"] = "private, no-cache" if is_storage_file_read else "no-store"
         return response

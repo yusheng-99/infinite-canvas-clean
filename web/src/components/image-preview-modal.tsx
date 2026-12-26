@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type WheelEvent as ReactWheelEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Minus, Plus, X } from "lucide-react";
 
@@ -28,65 +28,85 @@ export function ImagePreviewModal({
     onNext?: () => void;
     counter?: string;
 }) {
-    const [scale, setScale] = useState(1);
-    const [offset, setOffset] = useState({ x: 0, y: 0 });
+    const dialog = useRef<HTMLDivElement>(null);
+    const closeButton = useRef<HTMLButtonElement>(null);
+    const visible = Boolean(open && src);
+    const [{ scale, x, y }, setView] = useState({ scale: 1, x: 0, y: 0 });
     const [drag, setDrag] = useState<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null);
 
     useEffect(() => {
-        setScale(1);
-        setOffset({ x: 0, y: 0 });
+        setView({ scale: 1, x: 0, y: 0 });
         setDrag(null);
     }, [open, src]);
 
     useEffect(() => {
-        if (!open) return;
+        const container = dialog.current;
+        if (!visible || !container) return;
+        const trigger = document.activeElement;
         const prev = document.body.style.overflow;
         document.body.style.overflow = "hidden";
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose();
-            if (e.key === "ArrowLeft") onPrev?.();
-            if (e.key === "ArrowRight") onNext?.();
-        };
-        window.addEventListener("keydown", onKey);
-        return () => {
-            document.body.style.overflow = prev;
-            window.removeEventListener("keydown", onKey);
-        };
-    }, [onClose, onPrev, onNext, open]);
+        closeButton.current?.focus({ preventScroll: true });
 
-    const handleWheel = useCallback((e: ReactWheelEvent<HTMLDivElement>) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const rect = e.currentTarget.getBoundingClientRect();
-        setScale((cur) => {
-            const next = clamp(cur * (e.deltaY < 0 ? 1.14 : 1 / 1.14));
-            setOffset((off) => {
-                if (next <= 1) return { x: 0, y: 0 };
-                const ox = e.clientX - rect.left - rect.width / 2 - off.x;
-                const oy = e.clientY - rect.top - rect.height / 2 - off.y;
-                const r = next / cur;
-                return { x: off.x - ox * (r - 1), y: off.y - oy * (r - 1) };
+        const handleWheel = (event: WheelEvent) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const rect = container.getBoundingClientRect();
+            const px = event.clientX - rect.left - rect.width / 2;
+            const py = event.clientY - rect.top - rect.height / 2;
+            setView((view) => {
+                const next = clamp(view.scale * (event.deltaY < 0 ? 1.14 : 1 / 1.14));
+                if (next <= 1) return { scale: next, x: 0, y: 0 };
+                const ratio = next / view.scale;
+                return { scale: next, x: px + (view.x - px) * ratio, y: py + (view.y - py) * ratio };
             });
-            return next;
-        });
-    }, []);
+        };
+        container.addEventListener("wheel", handleWheel, { passive: false });
+        return () => {
+            container.removeEventListener("wheel", handleWheel);
+            document.body.style.overflow = prev;
+            if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+        };
+    }, [visible]);
+
+    const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+        event.stopPropagation();
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Tab") {
+            const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+            const first = buttons[0];
+            const last = buttons[buttons.length - 1];
+            if (document.activeElement === event.currentTarget || document.activeElement === (event.shiftKey ? first : last)) {
+                event.preventDefault();
+                (event.shiftKey ? last : first)?.focus();
+            }
+        } else if (event.key === "Escape") {
+            event.preventDefault();
+            onClose();
+        } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            event.preventDefault();
+            if (event.key === "ArrowLeft") onPrev?.();
+            else onNext?.();
+        }
+    };
 
     const handlePointerDown = useCallback(
         (e: ReactPointerEvent<HTMLDivElement>) => {
-            if (e.button !== 0 || scale <= 1) return;
+            if (e.button !== 0) return;
+            e.currentTarget.focus({ preventScroll: true });
+            if (scale <= 1) return;
             e.currentTarget.setPointerCapture(e.pointerId);
-            setDrag({ pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, originX: offset.x, originY: offset.y });
+            setDrag({ pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, originX: x, originY: y });
         },
-        [offset.x, offset.y, scale],
+        [scale, x, y],
     );
 
     const handlePointerMove = useCallback(
         (e: ReactPointerEvent<HTMLDivElement>) => {
             if (!drag || drag.pointerId !== e.pointerId) return;
             e.preventDefault();
-            setOffset({ x: drag.originX + e.clientX - drag.startX, y: drag.originY + e.clientY - drag.startY });
+            setView({ scale, x: drag.originX + e.clientX - drag.startX, y: drag.originY + e.clientY - drag.startY });
         },
-        [drag],
+        [drag, scale],
     );
 
     const handlePointerUp = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
@@ -96,8 +116,7 @@ export function ImagePreviewModal({
     if (!open || !src) return null;
 
     const zoom = (next: number) => {
-        setScale(clamp(next));
-        setOffset({ x: 0, y: 0 });
+        setView({ scale: clamp(next), x: 0, y: 0 });
     };
 
     return createPortal(
@@ -107,18 +126,22 @@ export function ImagePreviewModal({
             role="dialog"
             aria-modal="true"
             aria-label="图片预览"
-            onWheel={handleWheel}
+            ref={dialog}
+            tabIndex={-1}
+            onKeyDown={handleKeyDown}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            onDoubleClick={onClose}
+            onDoubleClick={(event) => {
+                if (!(event.target as Element).closest("button")) onClose();
+            }}
             style={{
-                cursor: scale > 1 ? (drag ? "grabbing" : "grab") : "zoom-in",
+                cursor: scale > 1 ? (drag ? "grabbing" : "grab") : "default",
                 background: "#090a10",
             }}
         >
-            <img src={src} alt={title || "图片"} draggable={false} className="relative max-h-[92dvh] max-w-[94dvw] object-contain" style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }} />
+            <img src={src} alt={title || "图片"} draggable={false} className="relative max-h-[92dvh] max-w-[94dvw] object-contain" style={{ transform: `translate(${x}px, ${y}px) scale(${scale})` }} />
             <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-3 bg-linear-to-b from-black/70 to-transparent px-4 pb-8 pt-4 text-sm text-white sm:px-6">
                 <span className="min-w-0 flex-1 truncate">{title}</span>
                 {counter && <span className="font-mono text-xs text-white/80">{counter}</span>}
@@ -127,6 +150,7 @@ export function ImagePreviewModal({
                     className="pointer-events-auto grid size-9 place-items-center rounded-full bg-white/10 transition hover:bg-white/20"
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={onClose}
+                    ref={closeButton}
                     aria-label="关闭图片预览"
                 >
                     <X className="size-5" />

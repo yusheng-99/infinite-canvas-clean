@@ -1,7 +1,7 @@
 "use client";
 
 import { nanoid } from "nanoid";
-import { cleanupWorkspaceMedia, deleteWorkspaceMedia, uploadWorkspaceMedia, WORKSPACE_STORAGE_BASE } from "@/lib/local-storage-client";
+import { deleteWorkspaceMedia, uploadWorkspaceMedia, WORKSPACE_STORAGE_BASE } from "@/lib/local-storage-client";
 import { readImageMeta } from "@/lib/image-utils";
 
 export type UploadedImage = {
@@ -58,7 +58,7 @@ export function resolveImageThumbnail(storageKey: string | undefined, fallback: 
 export async function getImageBlob(storageKey: string) {
     const response = await fetch(getImageMediaUrl(storageKey), { credentials: "same-origin" });
     if (response.status === 404) return null;
-    if (!response.ok) throw new Error(`读取图片失败：${response.status}`);
+    if (!response.ok || /^(text\/html|application\/json)/i.test(response.headers.get("content-type") || "")) throw new Error(`读取图片失败：${response.status}`);
     return response.blob();
 }
 
@@ -77,17 +77,6 @@ export async function imageToDataUrl(image: { url?: string; dataUrl?: string; st
 
 export async function deleteStoredImages(keys: Iterable<string>) {
     await deleteWorkspaceMedia(keys);
-}
-
-export async function cleanupUnusedImages(usedData: unknown) {
-    await cleanupWorkspaceMedia("image", collectImageStorageKeys(usedData));
-}
-
-export function collectImageStorageKeys(value: unknown, keys = new Set<string>()) {
-    if (!value || typeof value !== "object") return keys;
-    if ("storageKey" in value && typeof value.storageKey === "string" && value.storageKey.startsWith("image:")) keys.add(value.storageKey);
-    Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectImageStorageKeys(child, keys)) : collectImageStorageKeys(item, keys)));
-    return keys;
 }
 
 function blobToDataUrl(blob: Blob) {

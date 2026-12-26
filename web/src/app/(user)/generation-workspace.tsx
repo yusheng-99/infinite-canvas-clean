@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigationType } from "react-router-dom";
-import { ArrowUpRight, BookOpen, FolderOpen, History, PanelRightClose, SlidersHorizontal, Sparkles, Undo2 } from "lucide-react";
+import { ArrowUpRight, BookOpen, FolderOpen, History, PanelRightClose, Settings2, SlidersHorizontal, Sparkles, Undo2 } from "lucide-react";
 import { App, Button, Drawer, Grid, Input } from "antd";
 
 import { AssetPickerModal, type InsertAssetPayload } from "./canvas/components/asset-picker-modal";
 import { studioExamples } from "./studio-examples";
 import { StudioMark } from "@/components/studio-art";
 import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
-import { ImageSettingsPanel, imageSizeLabel } from "@/components/image-settings-panel";
+import { ImageSettingsPanel, imageSettingsLabel } from "@/components/image-settings-panel";
 import { VideoSettingsPanel, videoSizeLabel } from "@/components/video-settings-panel";
+import { GenerationPresets } from "@/components/generation-presets";
 import { ModelPicker } from "@/components/model-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatDuration } from "@/lib/image-utils";
-import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { useBuiltinStore } from "@/stores/use-builtin-store";
+import { resolveModelChannel, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { usePromptDraft } from "@/stores/use-studio-draft";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -26,11 +28,13 @@ type WorkspaceProps = {
     elapsedMs: number;
     running: boolean;
     references: ReactNode;
-    history: (close: () => void) => ReactNode;
+    preview?: { id: string; prompt: string; status: string };
+    onApply?: () => void;
+    history: (close: (showResult?: boolean) => void) => ReactNode;
     children: ReactNode;
 };
 
-export function GenerationWorkspace({ kind, onPasteImages, onInsert, onGenerate, elapsedMs, running, references, history, children }: WorkspaceProps) {
+export function GenerationWorkspace({ kind, onPasteImages, onInsert, onGenerate, elapsedMs, running, references, history, preview, onApply, children }: WorkspaceProps) {
     const { message } = App.useApp();
     const { prompt, setPrompt, replacePrompt, undoPrompt } = usePromptDraft(kind);
     const location = useLocation();
@@ -42,13 +46,28 @@ export function GenerationWorkspace({ kind, onPasteImages, onInsert, onGenerate,
     const [historyPinned, setHistoryPinned] = useState(true);
     const [drawerOpen, setDrawerOpen] = useState(false);
     const { xl, lg } = Grid.useBreakpoint();
-    const historyPanel = history(() => setDrawerOpen(false));
+    const results = useRef<HTMLElement>(null);
+    const openedRecord = useRef("");
+    const historyPanel = history((showResult) => {
+        setDrawerOpen(false);
+        if (showResult) {
+            results.current?.scrollTo({ top: 0 });
+            if (!lg) requestAnimationFrame(() => results.current?.scrollIntoView({ block: "start" }));
+        }
+    });
     const image = kind === "image";
     const pinned = xl && historyPinned;
     const config = useEffectiveConfig();
     const model = image ? config.imageModel || config.model : config.videoModel;
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const openConfig = useConfigStore((state) => state.openConfigDialog);
+    const configured = useConfigStore((state) => state.isAiConfigReady(config, model));
+    const reachable = useBuiltinStore((state) => state.reachable);
+    const webPending = useBuiltinStore((state) => state.webPending);
+    const browserMode = useBuiltinStore((state) => state.web?.browser?.enabled);
+    const builtin = resolveModelChannel(config, model)?.builtinSource;
+    const ready = configured && (!builtin || (reachable && !webPending));
+    const connectLabel = browserMode ? "连接内置浏览器" : "连接 Firefly 网页";
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
     useEffect(() => {
@@ -56,6 +75,16 @@ export function GenerationWorkspace({ kind, onPasteImages, onInsert, onGenerate,
         const incoming = location.state?.prompt;
         if (navigation !== "POP" && typeof incoming === "string" && incoming.trim()) replacePrompt(incoming);
     }, [location.key, location.state, navigation, replacePrompt]);
+
+    useEffect(() => {
+        if (!preview?.id || location.state?.recordId !== preview.id || openedRecord.current === location.key) return;
+        const frame = requestAnimationFrame(() => {
+            openedRecord.current = location.key;
+            results.current?.scrollTo({ top: 0 });
+            if (!lg) results.current?.scrollIntoView({ block: "start" });
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [preview?.id, location.key, location.state, lg]);
 
     const applyPrompt = (text: string) => {
         replacePrompt(text);
@@ -65,7 +94,7 @@ export function GenerationWorkspace({ kind, onPasteImages, onInsert, onGenerate,
     };
 
     const settings = image
-        ? <ImageSettingsPanel config={config} onConfigChange={updateConfig} theme={theme} showTitle={false} className="space-y-4" maxCount={10} />
+        ? <ImageSettingsPanel config={{ ...config, model }} onConfigChange={updateConfig} theme={theme} showTitle={false} className="space-y-4" maxCount={10} />
         : <VideoSettingsPanel config={{ ...config, model }} onConfigChange={updateConfig} theme={theme} showTitle={false} className="space-y-4" />;
 
     return (
@@ -75,7 +104,8 @@ export function GenerationWorkspace({ kind, onPasteImages, onInsert, onGenerate,
                     <div ref={controls} className="thin-scrollbar space-y-5 p-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto xl:p-5">
                         <div>
                             <div className="mb-3 flex items-center justify-between gap-2">
-                                <h2 className="text-[15px] font-semibold">创作参数</h2>
+                                <h2 className="mr-auto text-[15px] font-semibold">创作参数</h2>
+                                <GenerationPresets kind={kind} config={{ ...config, model }} />
                                 <Button
                                     type="text"
                                     size="small"
@@ -134,22 +164,31 @@ export function GenerationWorkspace({ kind, onPasteImages, onInsert, onGenerate,
                             <div className="border-t border-border pt-4">{settings}</div>
                         ) : (
                             <Button block icon={<SlidersHorizontal className="size-4" />} onClick={() => setSettingsOpen(true)}>
-                                {image ? `图片参数 · ${imageSizeLabel(config.size)} · ${config.quality}` : `视频参数 · ${videoSizeLabel(config.size)} · ${config.videoSeconds} 秒`}
+                                {image ? `图片参数 · ${imageSettingsLabel({ ...config, model })}` : `视频参数 · ${videoSizeLabel(config.size)} · ${config.videoSeconds} 秒`}
                             </Button>
                         )}
                     </div>
                     <div className="sticky bottom-0 z-10 shrink-0 rounded-b-2xl border-t border-border bg-card p-4 lg:static">
-                        <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} loading={running} disabled={!prompt.trim() || running} onClick={onGenerate}>
-                            {running ? `生成中 · ${formatDuration(elapsedMs)}` : image ? "生成图片" : "生成视频"}
+                        <Button type="primary" size="large" block icon={ready ? <Sparkles className="size-4" /> : <Settings2 className="size-4" />}
+                            loading={running} disabled={running || (ready && !prompt.trim())} onClick={ready ? onGenerate : () => openConfig(true)}>
+                            {running ? `生成中 · ${formatDuration(elapsedMs)}` : !ready ? (builtin && webPending ? connectLabel : "配置生成渠道") : image ? "生成图片" : "生成视频"}
                         </Button>
                     </div>
                 </section>
 
-                <section className="workspace-panel thin-scrollbar overflow-y-auto">
+                <section ref={results} className="workspace-panel thin-scrollbar overflow-y-auto">
                     <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-5 py-4">
                         <h2 className="text-[15px] font-semibold">生成结果</h2>
-                        {running && <span className="font-mono text-xs text-primary tabular-nums">{formatDuration(elapsedMs)}</span>}
+                        {running && preview?.status === "生成中" && <span className="font-mono text-xs text-primary tabular-nums">{formatDuration(elapsedMs)}</span>}
+                        {onApply && (
+                            <Button size="small" onClick={() => {
+                                onApply();
+                                controls.current?.scrollTo({ top: 0 });
+                                if (!lg) controls.current?.scrollIntoView({ block: "start" });
+                            }}>套用参数</Button>
+                        )}
                     </div>
+                    {preview?.prompt && <p className="mx-5 mb-3 line-clamp-2 shrink-0 text-xs leading-5 break-words text-muted-foreground" title={preview.prompt}>{preview.prompt}</p>}
                     {children ? <div className="px-4 pb-4">{children}</div> : (
                         <div className="dot-surface flex min-h-72 flex-1 flex-col items-center justify-center gap-5 bg-background/65 p-5 text-center">
                             <div className="relative mt-10 flex w-[85%] max-w-[350px] items-center justify-center -space-x-[9%] py-4">

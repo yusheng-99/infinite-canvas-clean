@@ -2,8 +2,9 @@
 
 import { App, Button, Form, Grid, Input, Modal, Progress, Segmented, Select, Switch, Tabs } from "antd";
 import { CircleAlert, Cloud, Cpu, FileCode2, HardDrive, Network, Play, Plus, RefreshCw, Server, Settings, SlidersHorizontal, Trash2, Upload, Wifi } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { useBuiltinStore } from "@/stores/use-builtin-store";
 import { ModelPicker } from "@/components/model-picker";
 import { ConfigLocalStorage } from "@/components/layout/config-local-storage";
 import { BuiltinBackendPanel } from "@/components/layout/builtin-backend-panel";
@@ -80,9 +81,16 @@ export function AppConfigModal() {
     const updateWebdavConfig = useConfigStore((state) => state.updateWebdavConfig);
     const isConfigOpen = useConfigStore((state) => state.isConfigOpen);
     const shouldPromptContinue = useConfigStore((state) => state.shouldPromptContinue);
+    useEffect(() => {
+        if (isConfigOpen && shouldPromptContinue) {
+            const waiting = useBuiltinStore.getState().webPending;
+            setActiveTab(waiting && resolveModelChannel(config, config.imageModel)?.builtinSource ? "builtin" : "channels");
+        }
+    }, [isConfigOpen, shouldPromptContinue]);
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
     const clearPromptContinue = useConfigStore((state) => state.clearPromptContinue);
     const modelOptions = config.models.map((model) => ({ label: modelOptionLabel(config, model), value: model }));
+    const externalOptions = modelOptions.filter(({ value }) => !resolveModelChannel(config, value)?.builtinSource);
     const webdavReady = Boolean(webdav.url.trim());
     const successSoundOptions = [
         { label: "内置提示音", value: "" },
@@ -309,8 +317,8 @@ export function AppConfigModal() {
                                 <div className="space-y-3">
                                     {config.channels.map((channel) => channel.builtinSource ? (
                                         <section key={channel.id} className="flex items-center justify-between gap-3 rounded-xl border border-border bg-secondary/45 p-3.5">
-                                            <div><div className="text-sm font-semibold">{channel.name}</div><div className="mt-1 text-xs text-muted-foreground">后端账号池 · {channel.models.length} 个模型</div></div>
-                                            <Button size="small" onClick={() => setActiveTab("builtin")}>管理账号</Button>
+                                            <div><div className="text-sm font-semibold">{channel.name}</div><div className="mt-1 text-xs text-muted-foreground">内置反代 · {channel.models.length} 个模型</div></div>
+                                            <Button size="small" onClick={() => setActiveTab("builtin")}>生成方式</Button>
                                         </section>
                                     ) : (
                                         <section key={channel.id} className="rounded-xl border border-border bg-card p-3.5">
@@ -379,7 +387,7 @@ export function AppConfigModal() {
                                                 maxTagCount="responsive"
                                                 placeholder={config.models.length ? `请选择或输入${group.optionsLabel}` : "先到渠道里填写或拉取模型"}
                                                 value={config[group.modelsKey]}
-                                                options={modelOptions}
+                                                options={group.capability === "image" ? modelOptions : externalOptions}
                                                 onChange={(models) => updateCapabilityModels(group, models)}
                                             />
                                         </Form.Item>
@@ -390,7 +398,7 @@ export function AppConfigModal() {
                                         <Form.Item key={group.modelKey} label={group.defaultLabel} className="mb-0">
                                             <div className="flex gap-2">
                                                 <ModelPicker config={config} value={config[group.modelKey]} onChange={(model) => updateConfig(group.modelKey, model)} capability={group.capability} fullWidth />
-                                                {group.capability === "image" || group.capability === "video" ? (
+                                                {(group.capability === "image" || group.capability === "video") && !resolveModelChannel(config, config[group.modelKey])?.builtinSource ? (
                                                     <Button icon={<FileCode2 className="size-4" />} onClick={() => openScriptEditor(group.capability, config[group.modelKey])}>
                                                         {resolveModelScript(config, config[group.modelKey]) ? "已自定义" : "调用脚本"}
                                                     </Button>
@@ -425,7 +433,7 @@ export function AppConfigModal() {
                                             onBlur={(event) => updateConfig("canvasImageCount", normalizeImageCount(event.target.value))}
                                         />
                                     </Form.Item>
-                                    <Form.Item label="生图失败重试次数" extra="留空表示一直重试；填 0 表示不自动重试。" className="mb-4">
+                                    <Form.Item label="生图失败重试次数" extra="填 0 关闭。留空时，Firefly 451 每张最多重试 3 次，其他可重试错误不限次数。" className="mb-4">
                                         <Input
                                             type="number"
                                             min={0}

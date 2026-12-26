@@ -4,7 +4,8 @@ import { type ReactNode, useState } from "react";
 import { ConfigProvider, Switch } from "antd";
 
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import { findResolution, resolutionOptions, resolveDimensions } from "@/lib/image-resolution";
+import { findResolution, matchesImageRatio, resolutionOptions, resolveDimensions } from "@/lib/image-resolution";
+import { fireflyImageSettings } from "@/lib/firefly-image";
 import type { AiConfig } from "@/stores/use-config-store";
 
 const qualityOptions = [
@@ -43,29 +44,34 @@ type ImageSettingsPanelProps = {
 };
 
 export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = 15, quickCount = 10 }: ImageSettingsPanelProps) {
-    const [snapDimensionToStep, setSnapDimensionToStep] = useState(true);
-    const quality = config.quality || "auto";
+    const [snap, setSnap] = useState(true);
+    const firefly = fireflyImageSettings(config);
+    const snapDimensionToStep = firefly?.align || snap;
+    const qualities = firefly ? qualityOptions.filter((item) => firefly.qualities.includes(item.value)) : qualityOptions;
+    const quality = firefly?.quality || config.quality || "auto";
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
     const activeSize = config.size || "auto";
     const transparentBackground = config.background === "transparent";
-    const dimensions = readSizeDimensions(activeSize, aspectOptions[0]);
-    const selectedAspect = activeSize === "auto" ? aspectOptions.find((item) => item.value === "auto") : aspectOptions.find((item) => item.value !== "auto" && matchesRatio(dimensions, item));
+    const dimensions = readSizeDimensions(activeSize, aspectOptions[0], config.imageResolution);
+    const aspects = aspectOptions.filter((item) => item.value === "auto" || !firefly?.ratios || firefly.ratios.includes(item.value));
+    const selectedAspect = activeSize === "auto" ? "auto" : aspects.find((item) => matchesImageRatio(dimensions.width, dimensions.height, item.value))?.value;
     const resolution = config.imageResolution || findResolution(dimensions);
     const selectAspect = (value: string) => {
-        const option = aspectOptions.find((item) => item.value === value);
         onConfigChange("imageResolution", resolution);
-        onConfigChange("size", option?.value === "auto" ? "auto" : resolveDimensions(resolution, option?.value || "1:1"));
+        onConfigChange("size", value === "auto" ? "auto" : resolveDimensions(resolution, value));
     };
     const selectResolution = (value: string) => {
         onConfigChange("imageResolution", value);
-        if (activeSize !== "auto") onConfigChange("size", resolveDimensions(value, selectedAspect?.value || "1:1"));
+        if (activeSize !== "auto") onConfigChange("size", resolveDimensions(value, selectedAspect || `${dimensions.width}:${dimensions.height}`));
     };
     const updateDimension = (key: "width" | "height", value: number | null) => {
         const next = Math.max(1, Math.floor(value || dimensions[key] || 1024));
         const width = key === "width" ? next : dimensions.width;
         const height = key === "height" ? next : dimensions.height;
         const aligned = { width: alignDimension(width, snapDimensionToStep), height: alignDimension(height, snapDimensionToStep) };
-        onConfigChange("imageResolution", findResolution(aligned));
+        const longest = Math.max(aligned.width, aligned.height);
+        const tier = longest <= 1536 ? "1k" : longest <= 2560 ? "2k" : "4k";
+        onConfigChange("imageResolution", firefly ? tier : findResolution(aligned));
         onConfigChange("size", `${aligned.width}x${aligned.height}`);
     };
 
@@ -81,16 +87,16 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 }}
             >
                 {showTitle ? <div className="text-lg font-semibold">图像设置</div> : null}
-                <div className="space-y-2">
+                {qualities.length > 0 && <div className="space-y-2">
                     <SettingTitle color={theme.node.muted}>质量</SettingTitle>
                     <div className="grid grid-cols-3 gap-2">
-                        {qualityOptions.map((item) => (
+                        {qualities.map((item) => (
                             <OptionPill key={item.value} selected={quality === item.value} theme={theme} onClick={() => onConfigChange("quality", item.value)}>
                                 {item.label}
                             </OptionPill>
                         ))}
                     </div>
-                </div>
+                </div>}
                 <div className="space-y-2">
                     <SettingTitle color={theme.node.muted}>分辨率</SettingTitle>
                     <div className="grid grid-cols-3 gap-2">
@@ -109,7 +115,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                 16倍数对齐
                             </span>
                             <span title="输入完成后自动向上补成 16 的倍数" onMouseDown={(event) => event.stopPropagation()}>
-                                <Switch size="small" checked={snapDimensionToStep} onChange={setSnapDimensionToStep} />
+                                <Switch size="small" checked={snapDimensionToStep} disabled={firefly?.align} onChange={setSnap} />
                             </span>
                         </div>
                     </div>
@@ -118,17 +124,18 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <span className="text-lg opacity-45">↔</span>
                         <DimensionInput prefix="H" value={dimensions.height} disabled={activeSize === "auto"} theme={theme} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("height", value)} />
                     </div>
+                    {firefly?.error && <p role="alert" className="text-xs text-destructive">{firefly.error}</p>}
                 </div>
                 <div className="space-y-2">
                     <SettingTitle color={theme.node.muted}>宽高比</SettingTitle>
                     <div className="grid grid-cols-4 gap-2">
-                        {aspectOptions.map((item) => (
+                        {aspects.map((item) => (
                             <button
                                 key={item.value}
                                 type="button"
                                 className="flex h-[62px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border text-sm transition hover:bg-secondary aria-pressed:bg-accent aria-pressed:text-accent-foreground"
-                                aria-pressed={selectedAspect?.value === item.value}
-                                style={{ borderColor: selectedAspect?.value === item.value ? theme.node.activeStroke : theme.node.stroke }}
+                                aria-pressed={selectedAspect === item.value}
+                                style={{ borderColor: selectedAspect === item.value ? theme.node.activeStroke : theme.node.stroke }}
                                 onMouseDown={(event) => event.stopPropagation()}
                                 onClick={() => selectAspect(item.value)}
                             >
@@ -185,7 +192,14 @@ export function imageQualityLabel(value: string) {
 export function imageSizeLabel(size: string) {
     if (size === "auto") return "auto";
     const dimensions = readSizeDimensions(size, aspectOptions[0]);
-    return aspectOptions.find((item) => item.value !== "auto" && matchesRatio(dimensions, item))?.label || size;
+    return aspectOptions.find((item) => matchesImageRatio(dimensions.width, dimensions.height, item.value))?.label || size;
+}
+
+export function imageSettingsLabel(config: AiConfig) {
+    const firefly = fireflyImageSettings(config);
+    const quality = firefly?.quality || config.quality;
+    const label = !firefly || firefly.qualities.length ? imageQualityLabel(quality) : "";
+    return [firefly?.resolution, imageSizeLabel(config.size), label].filter(Boolean).join(" · ");
 }
 
 function OptionPill({ selected, theme, onClick, children }: { selected: boolean; theme: CanvasTheme; onClick: () => void; children: ReactNode }) {
@@ -268,22 +282,18 @@ function SettingTitle({ children, color }: { children: string; color: string }) 
     );
 }
 
-function readSizeDimensions(size: string, fallback: { width: number; height: number }) {
+function readSizeDimensions(size: string, fallback: { width: number; height: number }, resolution = "1k") {
     const match = size?.match(/^(\d+)x(\d+)$/);
     if (match) return { width: Number(match[1]), height: Number(match[2]) };
     if (size === "auto") return { width: 0, height: 0 };
     const [width, height] = size.split(":").map(Number);
     if (!width || !height) return fallback;
-    return parseDimensions(resolveDimensions("1k", size));
+    return parseDimensions(resolveDimensions(resolution, size));
 }
 
 function parseDimensions(size: string) {
     const [width, height] = size.split("x").map(Number);
     return { width, height };
-}
-
-function matchesRatio(dimensions: { width: number; height: number }, option: { width: number; height: number }) {
-    return Math.abs(dimensions.width / dimensions.height - option.width / option.height) < 0.02;
 }
 
 function alignDimension(value: number, enabled: boolean) {

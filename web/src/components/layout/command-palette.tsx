@@ -4,7 +4,8 @@ import { useEffect, useMemo } from "react";
 import { useMatch, useNavigate } from "react-router-dom";
 import { FolderKanban, Home, Moon, Plus, Settings2, Sun } from "lucide-react";
 
-import { useCanvasStore } from "@/app/(user)/canvas/stores/use-canvas-store";
+import { useVisibleCanvasProjects } from "@/app/(user)/canvas/stores/use-canvas-ui-store";
+import { useCreateCanvas } from "@/app/(user)/canvas/use-canvas-projects";
 import { navigationTools } from "@/constant/navigation-tools";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -13,8 +14,8 @@ import { SearchPalette, type SearchItem } from "./search-palette";
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
     const navigate = useNavigate();
     const currentId = useMatch("/canvas/:id")?.params.id;
-    const projects = useCanvasStore((state) => state.projects);
-    const createProject = useCanvasStore((state) => state.createProject);
+    const projects = useVisibleCanvasProjects();
+    const createProject = useCreateCanvas();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
@@ -45,7 +46,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 label: "新建空白画布",
                 hint: "创建并进入",
                 icon: <Plus className="size-4" />,
-                action: closeAnd(() => navigate(`/canvas/${createProject(`无限画布 ${projects.length + 1}`)}`)),
+                action: closeAnd(() => void createProject()),
             },
             {
                 id: "action:config",
@@ -87,7 +88,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 id: `canvas:${project.id}`,
                 group: isRecent ? "最近画布" : "画布项目",
                 label: project.title,
-                hint: project.id === currentId ? "当前画布" : `${project.nodes.length} 节点`,
+                hint: project.id === currentId ? "当前画布" : `${project.nodeCount} 节点`,
                 icon: <FolderKanban className="size-4" />,
                 action: closeAnd(() => navigate(`/canvas/${encodeURIComponent(project.id)}`)),
             });

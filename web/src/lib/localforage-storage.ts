@@ -9,7 +9,11 @@ export const localForageStorage: StateStorage = {
     },
     setItem: async (name, value) => {
         if (typeof window === "undefined") return;
-        await setWorkspaceStateItem(name, value);
+        try {
+            await setWorkspaceStateItem(name, value);
+        } catch (error) {
+            window.dispatchEvent(new CustomEvent("workspace-save-error", { detail: error instanceof Error ? error.message : "本地保存失败" }));
+        }
     },
     removeItem: async (name) => {
         if (typeof window === "undefined") return;

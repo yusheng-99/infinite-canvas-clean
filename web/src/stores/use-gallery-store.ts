@@ -35,6 +35,7 @@ export type GalleryImageInput = {
 
 type GalleryStore = {
     hydrated: boolean;
+    loadError: string;
     items: GalleryItem[];
     addItem: (input: GalleryImageInput) => Promise<string>;
     removeItem: (id: string) => void;
@@ -56,7 +57,7 @@ const galleryStorage: PersistStorage<GalleryStore> = {
         );
         return parsed;
     },
-    setItem: (name, value) => localForageStorage.setItem(name, JSON.stringify(value)),
+    setItem: (name, value) => useGalleryStore.getState().hydrated ? localForageStorage.setItem(name, JSON.stringify(value)) : undefined,
     removeItem: (name) => localForageStorage.removeItem(name),
 };
 
@@ -64,6 +65,7 @@ export const useGalleryStore = create<GalleryStore>()(
     persist(
         (set, get) => ({
             hydrated: false,
+            loadError: "",
             items: [],
             addItem: async (input) => {
                 const existing = input.storageKey ? get().items.find((item) => item.storageKey === input.storageKey) : undefined;
@@ -110,8 +112,9 @@ export const useGalleryStore = create<GalleryStore>()(
             name: GALLERY_STORE_KEY,
             storage: galleryStorage,
             partialize: (state) => ({ items: state.items }) as StorageValue<GalleryStore>["state"],
-            onRehydrateStorage: () => () => {
-                useGalleryStore.setState({ hydrated: true });
+            merge: (saved, current) => ({ ...current, ...(saved as Pick<GalleryStore, "items">), hydrated: true }),
+            onRehydrateStorage: () => (_, error) => {
+                if (error) useGalleryStore.setState({ loadError: "画廊加载失败" });
             },
         },
     ),

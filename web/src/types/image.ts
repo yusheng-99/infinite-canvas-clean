@@ -5,4 +5,5 @@ export type ReferenceImage = {
     dataUrl: string;
     url?: string;
     storageKey?: string;
+    role?: "first_frame" | "pose";
 };

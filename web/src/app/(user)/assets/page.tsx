@@ -41,6 +41,7 @@ export default function AssetsPage() {
     const coverInputRef = useRef<HTMLInputElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const assetInputRef = useRef<HTMLInputElement>(null);
+    const scrollRef = useRef<HTMLElement>(null);
     const assets = useAssetStore((state) => state.assets);
     const addAsset = useAssetStore((state) => state.addAsset);
     const updateAsset = useAssetStore((state) => state.updateAsset);
@@ -56,6 +57,26 @@ export default function AssetsPage() {
     const [renamingAsset, setRenamingAsset] = useState<Asset | null>(null);
     const [formKind, setFormKind] = useState<AssetKind>("text");
     const [imageDraft, setImageDraft] = useState<ImageDraft>(null);
+    const imageTicket = useRef(0);
+    const coverTicket = useRef(0);
+    const autoTitle = useRef("");
+    const [uploadingImage, setUploadingImage] = useState(false);
+    const [uploadingCover, setUploadingCover] = useState(false);
+    const cancelUploads = () => {
+        imageTicket.current++;
+        coverTicket.current++;
+        setUploadingImage(false);
+        setUploadingCover(false);
+    };
+    useEffect(() => () => {
+        imageTicket.current++;
+        coverTicket.current++;
+    }, []);
+
+    const closeAsset = () => {
+        cancelUploads();
+        setIsAssetOpen(false);
+    };
     const coverUrl = Form.useWatch("coverUrl", form) || "";
     const title = Form.useWatch("title", form) || "";
     const tags = Form.useWatch("tags", form) || [];
@@ -82,6 +103,8 @@ export default function AssetsPage() {
     }, [filteredAssets.length, pageSize]);
 
     const openCreate = () => {
+        cancelUploads();
+        autoTitle.current = "";
         setEditingAsset(null);
         setImageDraft(null);
         setFormKind("text");
@@ -90,6 +113,8 @@ export default function AssetsPage() {
     };
 
     const openEdit = (asset: Asset) => {
+        cancelUploads();
+        autoTitle.current = "";
         setEditingAsset(asset);
         setFormKind(asset.kind);
         setImageDraft(asset.kind === "image" ? asset.data : null);
@@ -106,7 +131,11 @@ export default function AssetsPage() {
     };
 
     const saveAsset = async () => {
+        if (uploadingImage || uploadingCover) return;
+        const imageVersion = imageTicket.current;
+        const coverVersion = coverTicket.current;
         const values = await form.validateFields();
+        if (imageVersion !== imageTicket.current || coverVersion !== coverTicket.current) return;
         const base = {
             title: values.title.trim(),
             coverUrl: values.coverUrl?.trim() || (values.kind === "image" && imageDraft ? imageDraft.dataUrl : ""),
@@ -129,22 +158,43 @@ export default function AssetsPage() {
         }
 
         message.success(editingAsset ? "素材已更新" : "素材已保存");
-        setIsAssetOpen(false);
+        closeAsset();
     };
 
     const readCoverFile = async (file?: File) => {
         if (!file) return;
-        const dataUrl = await readFileAsDataUrl(file);
-        form.setFieldValue("coverUrl", dataUrl);
+        const ticket = ++coverTicket.current;
+        setUploadingCover(true);
+        try {
+            const dataUrl = await readFileAsDataUrl(file);
+            if (ticket === coverTicket.current) form.setFieldValue("coverUrl", dataUrl);
+        } catch {
+            if (ticket === coverTicket.current) message.error("封面读取失败，已保留之前的封面");
+        } finally {
+            if (ticket === coverTicket.current) setUploadingCover(false);
+        }
     };
 
     const readImageFile = async (file?: File) => {
         if (!file || !file.type.startsWith("image/")) return;
-        const image = await uploadImage(file);
-        const draft = { dataUrl: image.url, storageKey: image.storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType };
-        setImageDraft(draft);
-        if (!form.getFieldValue("coverUrl")) form.setFieldValue("coverUrl", draft.dataUrl);
-        if (!form.getFieldValue("title")) form.setFieldValue("title", file.name);
+        const ticket = ++imageTicket.current;
+        setUploadingImage(true);
+        try {
+            const image = await uploadImage(file);
+            if (ticket !== imageTicket.current) return;
+            setImageDraft({ dataUrl: image.url, storageKey: image.storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType });
+            const cover = form.getFieldValue("coverUrl");
+            if (!cover || cover === imageDraft?.dataUrl) form.setFieldValue("coverUrl", image.url);
+            const title = form.getFieldValue("title");
+            if (!title || title === autoTitle.current) {
+                form.setFieldValue("title", file.name);
+                autoTitle.current = file.name;
+            }
+        } catch {
+            if (ticket === imageTicket.current) message.error(imageDraft ? "换图失败，已保留原图" : "图片上传失败，请重新选择");
+        } finally {
+            if (ticket === imageTicket.current) setUploadingImage(false);
+        }
     };
 
     const copyAssetText = async (asset: Asset) => {
@@ -162,7 +212,11 @@ export default function AssetsPage() {
             message.warning("暂无素材可导出");
             return;
         }
-        await exportAssets(validAssets);
+        try {
+            await exportAssets(validAssets);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "素材导出失败");
+        }
     };
 
     const importAssetZip = async (file?: File) => {
@@ -201,7 +255,7 @@ export default function AssetsPage() {
     };
 
     return (
-        <main className="app-page thin-scrollbar">
+        <main ref={scrollRef} className="app-page thin-scrollbar">
             <div className="app-page-container flex min-h-full flex-col gap-5">
                 <header className="library-toolbar">
                     <div className="w-full sm:max-w-xs">
@@ -266,12 +320,13 @@ export default function AssetsPage() {
                         onChange={(nextPage, nextPageSize) => {
                             setPage(nextPage);
                             setPageSize(nextPageSize);
+                            scrollRef.current?.scrollTo({ top: 0 });
                         }}
                     />
                 </div>
             </div>
 
-            <Modal title={editingAsset ? "编辑素材" : "新增素材"} open={isAssetOpen} width={980} onCancel={() => setIsAssetOpen(false)} onOk={() => void saveAsset()} okText="保存" cancelText="取消" destroyOnHidden>
+            <Modal title={editingAsset ? "编辑素材" : "新增素材"} open={isAssetOpen} width={980} onCancel={closeAsset} okButtonProps={{ disabled: uploadingImage || uploadingCover }} onOk={() => void saveAsset()} okText="保存" cancelText="取消" destroyOnHidden>
                 <div className="grid gap-6 pt-1 lg:grid-cols-[minmax(0,1fr)_320px]">
                     <Form form={form} layout="vertical" requiredMark={false} initialValues={{ kind: "text", tags: [] }}>
                         <Form.Item name="kind" label="类型">
@@ -280,17 +335,19 @@ export default function AssetsPage() {
                                     { label: "文本", value: "text" },
                                     { label: "图片", value: "image" },
                                 ]}
-                                onChange={(value) => setFormKind(value)}
+                                onChange={(value) => { cancelUploads(); setFormKind(value); }}
                             />
                         </Form.Item>
                         <Form.Item name="title" label="标题" rules={[{ required: true, message: "请输入标题" }]}>
                             <Input size="large" placeholder="给素材起一个容易检索的名字" />
                         </Form.Item>
-                        <Form.Item name="coverUrl" label="封面 URL">
+                        <Form.Item label="封面 URL">
                             <Space.Compact className="w-full">
-                                <Input placeholder="可粘贴图片 URL，也可以上传本地封面" />
+                                <Form.Item name="coverUrl" noStyle>
+                                    <Input placeholder="可粘贴图片 URL，也可以上传本地封面" onChange={() => { coverTicket.current++; setUploadingCover(false); }} />
+                                </Form.Item>
                                 <Button icon={<Upload className="size-3.5" />} onClick={() => coverInputRef.current?.click()}>
-                                    上传
+                                    {uploadingCover ? "读取中…" : "上传"}
                                 </Button>
                             </Space.Compact>
                         </Form.Item>
@@ -313,7 +370,7 @@ export default function AssetsPage() {
                             <Form.Item label="图片内容" required>
                                 <div className="rounded-lg border border-dashed border-border p-4">
                                     <Button icon={<Upload className="size-4" />} onClick={() => imageInputRef.current?.click()}>
-                                        选择图片文件
+                                        {uploadingImage ? "上传中，可重新选择" : "选择图片文件"}
                                     </Button>
                                     {imageDraft ? (
                                         <Typography.Text type="secondary" className="ml-3 text-xs">

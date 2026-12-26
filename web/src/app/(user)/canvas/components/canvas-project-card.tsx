@@ -1,20 +1,20 @@
 import { useState } from "react";
 import { Check, Download, Ellipsis, Pencil, Trash2, Workflow, X } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
-import { Dropdown, Input } from "antd";
+import { App, Dropdown, Input } from "antd";
 
 import { cn } from "@/lib/utils";
 import { getImageThumbnailUrl } from "@/services/image-storage";
 import { getMediaFileUrl } from "@/services/file-storage";
-import { useCanvasStore, type CanvasProject } from "../stores/use-canvas-store";
+import { useCanvasStore, type CanvasSummary } from "../stores/use-canvas-store";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { CanvasNodeType } from "../types";
-import { exportCanvasProjects } from "../utils/canvas-export";
+import { useExportCanvas } from "../use-canvas-projects";
 
-function ProjectCover({ project, compact }: { project: CanvasProject; compact: boolean }) {
+function ProjectCover({ project, compact }: { project: CanvasSummary; compact: boolean }) {
     const [missing, setMissing] = useState<string[]>([]);
     const urls: string[] = [];
-    for (const node of project.nodes) {
+    for (const node of project.covers) {
         if (node.type !== CanvasNodeType.Image) continue;
         const url = getImageThumbnailUrl(node.metadata?.storageKey, node.metadata?.content);
         if (url && !urls.includes(url) && !missing.includes(url)) urls.push(url);
@@ -39,11 +39,11 @@ function ProjectCover({ project, compact }: { project: CanvasProject; compact: b
         );
     }
 
-    const video = project.nodes.find((node) => node.type === CanvasNodeType.Video && (node.metadata?.storageKey || node.metadata?.content))?.metadata;
+    const video = project.covers.find((node) => node.type === CanvasNodeType.Video && (node.metadata?.storageKey || node.metadata?.content))?.metadata;
     if (video) {
         return <video src={video.storageKey ? getMediaFileUrl(video.storageKey) : video.content} muted preload="metadata" className="size-full object-cover" />;
     }
-    const text = project.nodes.find((node) => node.type === CanvasNodeType.Text && node.metadata?.content)?.metadata?.content;
+    const text = project.covers.find((node) => node.type === CanvasNodeType.Text && node.metadata?.content)?.metadata?.content;
     return (
         <div className="dot-surface flex size-full items-center justify-center bg-accent/55">
             {text && !compact ? (
@@ -56,8 +56,10 @@ function ProjectCover({ project, compact }: { project: CanvasProject; compact: b
     );
 }
 
-export function CanvasProjectCard({ project, viewMode = "grid" }: { project: CanvasProject; viewMode?: "grid" | "list" | "recent" }) {
+export function CanvasProjectCard({ project, viewMode = "grid" }: { project: CanvasSummary; viewMode?: "grid" | "list" | "recent" }) {
     const { search } = useLocation();
+    const { message } = App.useApp();
+    const exportCanvas = useExportCanvas();
     const renameProject = useCanvasStore((state) => state.renameProject);
     const selected = useCanvasUiStore((state) => viewMode !== "recent" && state.selectedProjectIds.includes(project.id));
     const editing = useCanvasUiStore((state) => state.editingProjectId === project.id);
@@ -69,8 +71,7 @@ export function CanvasProjectCard({ project, viewMode = "grid" }: { project: Can
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
     const list = viewMode === "list";
     const save = () => {
-        renameProject(project.id, title);
-        stopEditing();
+        void renameProject(project.id, title).then(stopEditing).catch((error) => message.error(error instanceof Error ? error.message : "重命名失败"));
     };
 
     return (
@@ -108,7 +109,7 @@ export function CanvasProjectCard({ project, viewMode = "grid" }: { project: Can
                         </h3>
                     )}
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
-                        <span>{project.nodes.length} 节点 · {project.connections.length} 连线</span>
+                        <span>{project.nodeCount} 节点 · {project.connectionCount} 连线</span>
                         <time dateTime={project.updatedAt} title="最后更新">{new Date(project.updatedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</time>
                     </div>
                 </div>
@@ -123,7 +124,7 @@ export function CanvasProjectCard({ project, viewMode = "grid" }: { project: Can
                         menu={{
                             items: [
                                 { key: "rename", label: "重命名", icon: <Pencil className="size-4" />, onClick: () => startEditing(project.id, project.title) },
-                                { key: "export", label: "导出画布", icon: <Download className="size-4" />, onClick: () => void exportCanvasProjects([project], project.title || "无限画布") },
+                                { key: "export", label: "导出画布", icon: <Download className="size-4" />, onClick: () => void exportCanvas([project]) },
                                 { type: "divider" },
                                 { key: "delete", label: "删除画布", danger: true, icon: <Trash2 className="size-4" />, onClick: () => setDeleteIds([project.id]) },
                             ],

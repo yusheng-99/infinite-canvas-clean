@@ -6,7 +6,7 @@ import { isRay314VideoModel, normalizeRay314Duration, normalizeRay314Ratio, norm
 import { getMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildSeedancePromptText, isSeedanceVideoConfig, normalizeSeedanceDuration, normalizeSeedanceRatio, normalizeSeedanceResolution, seedanceVideoReferenceError, SEEDANCE_REFERENCE_LIMITS } from "@/lib/seedance-video";
-import { RETIRED_BUILTIN_SOURCE_MESSAGE, buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
+import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import { runModelScript } from "./model-script";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
@@ -63,10 +63,29 @@ export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGe
     throw new Error("视频生成超时，请稍后重试");
 }
 
+export function videoImageLimit(config: AiConfig) {
+    const model = config.model || config.videoModel;
+    if (resolveModelScript(config, model) || isSeedanceVideoConfig(config)) return SEEDANCE_REFERENCE_LIMITS.images;
+    return isChatgpt2apiVideoModel(model) ? 2 : 7;
+}
+
+export function videoImageError(config: AiConfig, images: ReferenceImage[], videos: ReferenceVideo[], audios: ReferenceAudio[]) {
+    if (images.some((image) => image.role === "first_frame")) {
+        if (!isSeedanceVideoConfig(config) || resolveModelScript(config, config.model || config.videoModel)) {
+            return "当前渠道不支持指定首帧，请选择 Seedance 或改为普通参考图";
+        }
+        if (images.length !== 1 || videos.length || audios.length) return "首帧模式仅使用单张图片，请移除其他参考素材或改为普通参考图";
+    }
+    const limit = videoImageLimit(config);
+    return images.length > limit ? `当前视频模型最多支持 ${limit} 张参考图，请移除多余图片` : "";
+}
+
 export async function createVideoGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], videoReferences: ReferenceVideo[] = [], audioReferences: ReferenceAudio[] = [], options?: RequestOptions): Promise<VideoGenerationTask> {
     const selectedModel = (config.model || config.videoModel).trim();
     const requestConfig = resolveModelRequestConfig(config, selectedModel);
     if (requestConfig.builtinSource) throw new Error("当前内置渠道不支持视频，请选择外部视频渠道");
+    const frameError = videoImageError(config, references, videoReferences, audioReferences);
+    if (frameError) throw new Error(frameError);
     const script = resolveModelScript(config, selectedModel);
     if (script) return createScriptVideoTask(requestConfig, selectedModel, script, prompt, references, videoReferences, audioReferences, options);
     assertVideoConfig(requestConfig, requestConfig.model);
@@ -85,7 +104,7 @@ export async function pollVideoGenerationTask(config: AiConfig, task: VideoGener
     if (task.provider === "builtin") {
         const state = (await builtinTaskStates([task.id], options?.signal)).items[0];
         if (state?.status === "success") return { status: "completed", result: { url: state.data?.[0]?.url, mimeType: "video/mp4" } };
-        return { status: "failed", error: RETIRED_BUILTIN_SOURCE_MESSAGE };
+        return { status: "failed", error: "内置视频仅支持读取已完成的历史结果，请改用外部视频渠道" };
     }
     const requestConfig = resolveModelRequestConfig(config, task.model);
     if (task.baseUrl && task.baseUrl.replace(/\/+$/, "") !== requestConfig.baseUrl.replace(/\/+$/, "")) throw new Error("原视频任务的渠道地址已改变，请恢复原渠道后查询");
@@ -182,7 +201,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     if (size) body.append("size", size);
     body.append("resolution_name", ray314 ? `${normalizeRay314Resolution(config.vquality)}p` : normalizeVideoResolution(config.vquality));
     body.append("preset", "normal");
-    const files = await Promise.all(references.slice(0, 7).map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
+    const files = await Promise.all(references.map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
     files.forEach((file) => body.append("input_reference[]", file));
     try {
         const created = unwrapVideoResponse((await axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config), signal: options?.signal })).data);
@@ -221,7 +240,7 @@ async function createSeedanceTask(config: AiConfig, model: string, prompt: strin
     const payload = {
         model: modelOptionName(model),
         content,
-        ratio: normalizeSeedanceRatio(config.size),
+        ratio: references[0]?.role === "first_frame" ? "adaptive" : normalizeSeedanceRatio(config.size),
         resolution: normalizeSeedanceResolution(config.vquality, modelOptionName(model)),
         duration: normalizeSeedanceDuration(config.videoSeconds),
         generate_audio: boolConfig(config.videoGenerateAudio, true),
@@ -278,10 +297,10 @@ function seedanceApiUrl(config: AiConfig, taskId?: string) {
 
 async function buildSeedanceContent(config: AiConfig, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[]) {
     const content: Array<Record<string, unknown>> = [];
-    const text = buildSeedancePromptText(prompt, references, videoReferences, audioReferences);
+    const text = references[0]?.role === "first_frame" ? prompt.trim() : buildSeedancePromptText(prompt, references, videoReferences, audioReferences);
     if (text) content.push({ type: "text", text });
     for (const image of references.slice(0, SEEDANCE_REFERENCE_LIMITS.images)) {
-        content.push({ type: "image_url", image_url: { url: await resolveSeedanceImageUrl(config, image) }, role: "reference_image" });
+        content.push({ type: "image_url", image_url: { url: await resolveSeedanceImageUrl(config, image) }, role: image.role === "first_frame" ? "first_frame" : "reference_image" });
     }
     for (const video of videoReferences.slice(0, SEEDANCE_REFERENCE_LIMITS.videos)) {
         content.push({ type: "video_url", video_url: { url: await resolveSeedanceVideoUrl(video) }, role: "reference_video" });
@@ -391,7 +410,7 @@ async function createChatgpt2apiVideoTask(config: AiConfig, model: string, promp
         const body = references.length ? new FormData() : payload;
         if (body instanceof FormData) {
             Object.entries(payload).forEach(([key, value]) => body.append(key, String(value)));
-            const files = await Promise.all(references.slice(0, 2).map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
+            const files = await Promise.all(references.map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
             files.forEach((file) => body.append("image", file));
         }
         const response = await axios.post<{ data?: Array<{ url?: string }> }>(

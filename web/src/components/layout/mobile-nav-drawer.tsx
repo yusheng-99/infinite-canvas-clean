@@ -2,7 +2,7 @@ import { Drawer } from "antd";
 import { LayoutGrid } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 
-import { useCanvasStore } from "@/app/(user)/canvas/stores/use-canvas-store";
+import { useVisibleCanvasProjects } from "@/app/(user)/canvas/stores/use-canvas-ui-store";
 import { StudioMark } from "@/components/studio-art";
 import { navigationGroups } from "@/constant/navigation-tools";
 import { cn } from "@/lib/utils";
@@ -15,12 +15,17 @@ const peach = "text-[#90432b] fill-[#ffbc91] dark:text-[#ffd0a6] dark:fill-[#a15
 const sea = "text-[#23675f] fill-[#94ded1] dark:text-[#adf0de] dark:fill-[#326b69]";
 const iris = "text-[#5b548b] fill-[#cdc3fe] dark:text-[#d6ccff] dark:fill-[#60558c]";
 const berry = "text-[#a63950] fill-[#ff9eab] dark:text-[#ffb4bc] dark:fill-[#a9475c]";
+const resourceHints: Record<string, string> = {
+    assets: "可在画布和工作台重复使用的素材",
+    generated: "画布和工作台生成的全部图片",
+    gallery: "主动收藏的图片",
+};
 const iconInks = { "": peach, canvas: sea, image: iris, video: berry, assets: peach, generated: sea, gallery: berry, prompts: iris };
 
 export function WorkspaceLinks({ collapsed, canvasHref = "/canvas", onSelect }: { collapsed?: boolean; canvasHref?: string; onSelect?: () => void }) {
     const slug = useLocation().pathname.split("/")[1];
     const counts: Record<string, number> = {
-        canvas: useCanvasStore((state) => state.projects.length),
+        canvas: useVisibleCanvasProjects().length,
         assets: useAssetStore((state) => state.assets.length),
         gallery: useGalleryStore((state) => state.items.length),
     };
@@ -40,7 +45,7 @@ export function WorkspaceLinks({ collapsed, canvasHref = "/canvas", onSelect }: 
                                 <Link
                                     to={key === "canvas" ? canvasHref : `/${key}`}
                                     aria-current={active ? "page" : undefined}
-                                    title={collapsed ? label : undefined}
+                                    title={collapsed ? label : resourceHints[key]}
                                     onClick={onSelect}
                                     className={cn(
                                         "group flex h-11 items-center rounded-full text-sm transition-colors focus-visible:outline-offset-[-2px]",

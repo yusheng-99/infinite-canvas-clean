@@ -1,0 +1,45 @@
+---
+title: 工作区存储
+description: 画布、生成记录、媒体和备份的本机存储边界
+---
+
+# 工作区存储
+
+默认工作区为 `data/backend/workspace/`。自定义 `CANVAS_DATA_DIR` 时使用该目录下的 `workspace/`。这是本地文件，不是云端账号同步。
+
+## 数据文件
+
+- `state/workspace.sqlite3`：画布项目、画布删除标记、生图和视频生成记录。
+- `state/asset_store.json`、`state/gallery_store.json`：素材和收藏画廊。其余设置和任务引用沿用各自的存储。
+- `images/`、`videos/`、`audio/`、`files/`：媒体原件；`thumbnails/` 存图片缩略图。媒体通过 `storageKey` 引用，不写入数据库大字段作为文件仓库。
+- `recycle/`：暂存超过 24 小时且回收时找不到引用的原件。重新读取对应媒体会取回原件；暂存仍占用磁盘空间。
+
+## SQLite 表
+
+| 表 | 键与用途 |
+| --- | --- |
+| `items` | 主键 `(bucket, id)`。按项目或生成记录保存 JSON 正文、存储版本、创建时间、画布摘要和媒体键。画布删除标记不提供摘要。 |
+| `versions` | 每个数据集的版本，用于校验同步清单和批量替换。 |
+| `images` | 按来源与所属项目或记录维护生成图片索引，按媒体键去重，首页只取前 6 张。 |
+| `generation_tasks` | 任务中心的派生摘要。按所属记录或项目更新，保存来源、节点编号、时间、状态、进度及本机查询所需编号；不存渠道配置和媒体正文。 |
+| `kept_media` | 删除生成记录时，与记录删除在同一事务中保存需保留的媒体键。 |
+
+首次访问时，在同一个事务内导入 `state/` 中已有的 `canvas_store.json`、`image_generation_logs.json`、`video_generation_logs.json`。成功才写入数据库的 `user_version`；失败时回滚，修复后可重试。原 JSON 不删不改，之后也不再跟随编辑更新。旧图片没有独立时间时，取首次导入时的项目更新时间，之后不随打开、改名或平移变化。
+
+现有 SQLite 工作区首次打开任务中心版本时，在事务内从 `items` 建立任务索引并将 `user_version` 更新为 2，不再读取原 JSON，也不修改项目和记录的内容版本。之后摘要随项目或历史记录在同一事务中写入和删除；仅更新视口不会重建索引。
+
+参数预设独立保存在当前浏览器、当前站点的 IndexedDB（`infinite-canvas-studio` / `generation_presets`），按类型和名称区分，不进入工作区备份或 WebDAV 同步。对比选择和未提交的参考图只在当前标签页保留。
+
+## 本地动作库
+
+后端只读数据目录下的 `pose-library/`（默认 `data/backend/pose-library/`），按需读取中文索引与图片。整库不入 SQLite，不参与工作区备份、WebDAV 同步和媒体清理。收藏仅存当前站点的 IndexedDB（`infinite-canvas-studio` / `pose_favorites`）。
+
+选用的原图会复制为工作区媒体，已保存的画布和生成记录不依赖原库。画布用 `poseOnly` 标记动作节点的参考用途，重试按 `poseReferenceIndexes` 恢复对应的参考图；工作台在参考图上记录 `role: "pose"`。无需新增表。
+
+## 内置浏览器
+
+Windows 内置 Firefly 浏览器使用后端数据目录下的 `firefly-browser/`（默认 `data/backend/firefly-browser/`）。WebView2 在该独立目录维护站点登录状态与缓存，不读取日常浏览器资料，也不向凭据账号池导入登录状态。切换模式不会清理它；此目录不在 `workspace/` 内，不随工作区备份或 WebDAV 同步。
+
+## 备份与恢复
+
+完整备份前停止前后端，复制整个工作区目录。恢复时也要停服，保留当前目录副本后再恢复完整目录，不要只替换数据库或只复制原 JSON。单个或多个项目用画布 ZIP；缺失引用会停止导出。外部渠道 API Key、WebDAV 配置和浏览器偏好不在该备份中。

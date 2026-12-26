@@ -14,7 +14,7 @@ docker compose down
 
 打开 `http://localhost:3000`。Compose 会管理页面入口和 Python 后端，默认仅把入口绑定到本机回环地址。后端不单独发布端口。构建及真实部署仍需要自行验证。
 
-`data/backend/` 挂载到后端容器，保存账号、配置、任务、日志和生成结果；`docker compose down` 不删除该目录。画布项目、素材、画廊、生成记录和外部渠道 API Key 仍保存在浏览器本地。配置弹窗的“内置反代”可以直接管理账号。如需开放到其他设备，须在外层代理配置访问认证。
+`data/backend/` 挂载到后端容器，保存账号、配置、任务、日志和生成结果；`docker compose down` 不删除该目录。画布、素材、生成记录和画廊保存在挂载的 `workspace/` 中，外部渠道 API Key 仍在浏览器。配置弹窗的“内置反代”可以直接管理账号。如需开放到其他设备，须在外层代理配置访问认证。
 
 如需基于本地镜像名称运行，两个 Compose 文件需要一起使用：
 
@@ -22,4 +22,4 @@ docker compose down
 docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 ```
 
-文档站仍位于 `docs/`，与主应用分开运行。浏览器存储与访问地址绑定，换域名、协议或端口之前请先导出画布或使用 WebDAV 备份。
+文档站仍位于 `docs/`，与主应用分开运行。更换部署目录前请停止服务并完整备份 `data/backend/workspace/`。更换访问地址后，浏览器内的渠道配置需单独核对。

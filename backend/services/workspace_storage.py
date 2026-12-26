@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
 import re
 import shutil
 import threading
+import time
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import HTTPException
 from PIL import Image, ImageOps
 
+from services import workspace_db
 from services.config import DATA_DIR
 
 WORKSPACE_DIR = DATA_DIR / "workspace"
@@ -22,6 +25,7 @@ AUDIO_DIR = WORKSPACE_DIR / "audio"
 FILES_DIR = WORKSPACE_DIR / "files"
 STATE_DIR = WORKSPACE_DIR / "state"
 META_FILE = STATE_DIR / "_workspace_meta.json"
+RECYCLE_DIR = WORKSPACE_DIR / "recycle"
 
 THUMBNAIL_MAX_EDGE = 768
 STORAGE_KEY_RE = re.compile(r"^([A-Za-z0-9_-]+):([A-Za-z0-9._-]+)$")
@@ -89,7 +93,7 @@ MIME_TO_EXT = {
 
 _LOCKS_GUARD = threading.Lock()
 _STORE_LOCKS: dict[str, threading.Lock] = {}
-_MEDIA_LOCK = threading.Lock()
+_MEDIA_LOCK = threading.RLock()
 
 
 def _lock_for(name: str) -> threading.Lock:
@@ -158,12 +162,20 @@ def _detect_extension(content: bytes, mime_type: str, is_image: bool) -> str:
 
 
 def _find_media_file(folder: Path, stem: str) -> Path | None:
-    if not folder.is_dir():
-        return None
-    for ext in COMMON_EXTENSIONS:
-        candidate = folder / f"{stem}{ext}"
-        if candidate.is_file():
-            return candidate
+    for directory in (folder, RECYCLE_DIR / folder.name):
+        if not directory.is_dir():
+            continue
+        for ext in COMMON_EXTENSIONS:
+            candidate = directory / f"{stem}{ext}"
+            if candidate.is_file():
+                if directory != folder:
+                    with _MEDIA_LOCK:
+                        folder.mkdir(parents=True, exist_ok=True)
+                        target = folder / candidate.name
+                        if not target.exists() and candidate.exists():
+                            candidate.rename(target)
+                        return target
+                return candidate
     return None
 
 
@@ -180,38 +192,37 @@ def _write_json_atomic(target: Path, data: object) -> None:
 
 
 def _read_json(target: Path, default: object) -> object:
-    if not target.is_file():
-        return default
     try:
         return json.loads(target.read_text(encoding="utf-8"))
-    except Exception:
+    except FileNotFoundError:
         return default
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, "本地数据不可读，已暂停写入和清理") from exc
 
 
-def _image_meta_and_thumbnail(content: bytes, stem: str, write_thumb: bool = True) -> tuple[int, int]:
-    thumb_path = THUMBNAILS_DIR / f"{stem}.webp"
+def _image_meta_and_thumbnail(content: bytes) -> tuple[int, int, bytes | None]:
     try:
         with Image.open(io.BytesIO(content)) as raw:
             image = ImageOps.exif_transpose(raw)
             width, height = image.size
-            if write_thumb:
-                if max(width, height) > THUMBNAIL_MAX_EDGE:
-                    scale = THUMBNAIL_MAX_EDGE / max(width, height)
-                    thumb_w = max(1, round(width * scale))
-                    thumb_h = max(1, round(height * scale))
-                    if image.mode not in {"RGB", "RGBA"}:
-                        image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
-                    resized = image.resize((thumb_w, thumb_h), Image.Resampling.LANCZOS)
-                    buf = io.BytesIO()
-                    resized.save(buf, format="WEBP", quality=86)
-                    _write_bytes_atomic(thumb_path, buf.getvalue())
-                else:
-                    thumb_path.unlink(missing_ok=True)
-            return width, height
+            if max(width, height) <= THUMBNAIL_MAX_EDGE:
+                return width, height, None
+            if image.mode not in {"RGB", "RGBA"}:
+                image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+            image.thumbnail((THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            image.save(buf, format="WEBP", quality=86)
+            return width, height, buf.getvalue()
     except Exception:
-        if write_thumb:
-            thumb_path.unlink(missing_ok=True)
-        return 0, 0
+        return 0, 0, None
+
+
+def _replace_thumbnail(stem: str, content: bytes | None) -> None:
+    path = THUMBNAILS_DIR / f"{stem}.webp"
+    if content:
+        _write_bytes_atomic(path, content)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def media_url(storage_key: str) -> str:
@@ -225,6 +236,8 @@ def save_media(storage_key: str, content: bytes, mime_type: str = "", overwrite:
     if not overwrite:
         existing = _find_media_file(folder, stem)
         if existing is not None:
+            if existing.stat().st_size != len(content) or existing.read_bytes() != content:
+                raise HTTPException(409, "同名本地媒体与导入内容不一致，原文件未被覆盖")
             width, height = (0, 0)
             if is_image:
                 try:
@@ -238,16 +251,18 @@ def save_media(storage_key: str, content: bytes, mime_type: str = "", overwrite:
     ext = _detect_extension(content, mime_type, is_image)
     resolved_mime = str(mime_type or "").split(";")[0].strip().lower() or EXT_TO_MIME.get(ext, "application/octet-stream")
     target = folder / f"{stem}{ext}"
-    folder.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.tmp")
-    tmp.write_bytes(content)
+    # 编码在锁外完成，原图与缩略图在同一次写入中替换，避免删除后又写回旧缩略图。
+    width, height, thumbnail = _image_meta_and_thumbnail(content) if is_image else (0, 0, None)
     with _MEDIA_LOCK:
+        if not overwrite and _find_media_file(folder, stem) is not None:
+            raise HTTPException(409, "媒体已在其他窗口写入，请重试导入")
+        _write_bytes_atomic(target, content)
         for old_ext in COMMON_EXTENSIONS:
             old = folder / f"{stem}{old_ext}"
             if old != target and old.is_file():
                 old.unlink(missing_ok=True)
-        tmp.replace(target)
-    width, height = _image_meta_and_thumbnail(content, stem, write_thumb=True) if is_image else (0, 0)
+        if is_image:
+            _replace_thumbnail(stem, thumbnail)
     return {"storageKey": storage_key, "url": media_url(storage_key), "bytes": len(content), "mimeType": resolved_mime, "width": width, "height": height}
 
 
@@ -263,17 +278,18 @@ def get_thumbnail_path(storage_key: str) -> tuple[Path, str]:
     folder, stem, is_image = _media_location(storage_key)
     if not is_image:
         raise HTTPException(404, "不支持非图片缩略图")
-    orig = _find_media_file(folder, stem)
-    if orig is None:
-        (THUMBNAILS_DIR / f"{stem}.webp").unlink(missing_ok=True)
-        raise HTTPException(404, "图片不存在")
-    thumb = THUMBNAILS_DIR / f"{stem}.webp"
-    if thumb.is_file() and thumb.stat().st_mtime >= orig.stat().st_mtime:
-        return thumb, "image/webp"
-    _image_meta_and_thumbnail(orig.read_bytes(), stem, write_thumb=True)
-    if thumb.is_file():
-        return thumb, "image/webp"
-    return orig, EXT_TO_MIME.get(orig.suffix.lower(), "image/png")
+    with _MEDIA_LOCK:
+        orig = _find_media_file(folder, stem)
+        thumb = THUMBNAILS_DIR / f"{stem}.webp"
+        if orig is None:
+            thumb.unlink(missing_ok=True)
+            raise HTTPException(404, "图片不存在")
+        if not thumb.is_file() or thumb.stat().st_mtime_ns < orig.stat().st_mtime_ns:
+            _, _, content = _image_meta_and_thumbnail(orig.read_bytes())
+            _replace_thumbnail(stem, content)
+        if thumb.is_file():
+            return thumb, "image/webp"
+        return orig, EXT_TO_MIME.get(orig.suffix.lower(), "image/png")
 
 
 def missing_media_keys(keys: list[str]) -> list[str]:
@@ -295,7 +311,7 @@ def missing_media_keys(keys: list[str]) -> list[str]:
             else:
                 stems = set()
             stems_by_folder[folder] = stems
-        if stem not in stems:
+        if stem not in stems and _find_media_file(folder, stem) is None:
             missing.append(key)
     return missing
 
@@ -319,46 +335,50 @@ def delete_media(keys: list[str]) -> int:
     return removed
 
 
-def cleanup_media(kind: str, keep_keys: list[str]) -> int:
-    removed = 0
-    if kind == "image":
-        keep_stems = set()
-        for key in keep_keys:
-            try:
-                prefix, item_id = _parse_storage_key(key)
-            except HTTPException:
-                continue
-            if prefix == "image":
-                keep_stems.add(item_id)
-        with _MEDIA_LOCK:
-            if IMAGES_DIR.is_dir():
-                for path in list(IMAGES_DIR.iterdir()):
-                    if path.is_file() and not path.name.startswith(".") and path.stem not in keep_stems:
-                        path.unlink(missing_ok=True)
-                        removed += 1
-            if THUMBNAILS_DIR.is_dir():
-                for path in list(THUMBNAILS_DIR.iterdir()):
-                    if path.is_file() and not path.name.startswith(".") and path.stem not in keep_stems:
-                        path.unlink(missing_ok=True)
-        return removed
+def _protected_history_keys() -> set[str]:
+    if not workspace_status()["migrated"]:
+        raise HTTPException(409, "工作区迁移未完成，已暂停删除和清理")
+    keep = set()
+    for batch in kv_get_all("generation_media_keep")["items"].values():
+        if not isinstance(batch, list) or not batch or not all(isinstance(key, str) and LEGACY_KEY_RE.fullmatch(key) and ".." not in key for key in batch):
+            raise HTTPException(503, "媒体保护表异常，已暂停操作")
+        keep.update(batch)
+    return keep
 
-    keep_stems = set()
-    for key in keep_keys:
-        try:
-            prefix, item_id = _parse_storage_key(key)
-        except HTTPException:
-            continue
-        if prefix != "image":
-            keep_stems.add(f"{prefix}_{item_id}")
-    with _MEDIA_LOCK:
-        for folder in (VIDEOS_DIR, AUDIO_DIR, FILES_DIR):
+
+def cleanup_media(kind: str, keep_keys: list[str]) -> int:
+    # 标签页只知道自己的草稿，最终以磁盘上所有项目和记录的引用并集为准。
+    keep = _protected_history_keys().union(keep_keys)
+    for store, field in (("asset_store", "assets"), ("gallery_store", "items")):
+        snapshot = get_state(store)
+        if snapshot["exists"]:
+            items = json.loads(snapshot["value"])["state"][field]
+            keep.update(workspace_db.media_keys(items))
+
+    moved = 0
+    cutoff = time.time() - 86400
+    folders = (IMAGES_DIR,) if kind == "image" else (VIDEOS_DIR, AUDIO_DIR, FILES_DIR)
+    with workspace_db.connection(write=True) as db, _MEDIA_LOCK:
+        for (keys,) in db.execute("SELECT media FROM items"):
+            keep.update(json.loads(keys))
+        keep.update(key for (key,) in db.execute("SELECT key FROM kept_media"))
+        protected = {_media_location(key)[:2] for key in keep}
+        for folder in folders:
             if not folder.is_dir():
                 continue
-            for path in list(folder.iterdir()):
-                if path.is_file() and not path.name.startswith(".") and path.stem not in keep_stems:
-                    path.unlink(missing_ok=True)
-                    removed += 1
-    return removed
+            for path in folder.iterdir():
+                if path.name.startswith(".") or not path.is_file() or (folder, path.stem) in protected or path.stat().st_mtime > cutoff:
+                    continue
+                # 原件只移入隔离目录，其他窗口的草稿或撤销操作再次访问时可以取回。
+                target = RECYCLE_DIR / folder.name / path.name
+                if target.exists():
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                path.rename(target)
+                if folder == IMAGES_DIR:
+                    (THUMBNAILS_DIR / f"{path.stem}.webp").unlink(missing_ok=True)
+                moved += 1
+    return moved
 
 
 def _safe_state_name(name: str) -> str:
@@ -372,58 +392,91 @@ def _safe_state_name(name: str) -> str:
 
 
 def _state_file(name: str) -> Path:
-    return STATE_DIR / f"{_safe_state_name(name)}.json"
+    key = _safe_state_name(name)
+    if key.lower() in workspace_db.HISTORY or (key.lower() == workspace_db.CANVAS and key != workspace_db.CANVAS):
+        raise HTTPException(409, "请使用项目或生成记录接口")
+    return STATE_DIR / f"{key}.json"
 
 
-def get_state(name: str) -> dict[str, object]:
+def get_state(name: str, with_revision: bool = False) -> dict[str, object]:
     path = _state_file(name)
+    if path.stem == workspace_db.CANVAS:
+        return workspace_db.canvas_snapshot()
     with _lock_for(f"state:{path.name}"):
-        if not path.is_file():
-            return {"exists": False, "value": None}
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            return {"exists": False, "value": None}
-        if isinstance(data, dict) and set(data.keys()) == {"__raw__"} and isinstance(data["__raw__"], str):
-            return {"exists": True, "value": data["__raw__"]}
-        return {"exists": True, "value": json.dumps(data, ensure_ascii=False)}
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+            field = {"asset_store": "assets", "gallery_store": "items"}.get(path.stem)
+            if field and not isinstance(data["state"][field], list):
+                raise ValueError("invalid list")
+        except FileNotFoundError:
+            return {"exists": False, "value": None, "revision": ""}
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise HTTPException(503, "无法读取工作区状态，已暂停保存和清理") from exc
+        result = {"exists": True, "value": data["__raw__"] if isinstance(data, dict) and set(data) == {"__raw__"} else raw}
+        if with_revision:
+            result["revision"] = hashlib.sha256(raw.encode()).hexdigest()
+        return result
 
 
-def set_state(name: str, value: str) -> dict[str, object]:
+def set_state(name: str, value: str, expected_revision: str | None = None) -> dict[str, object]:
     path = _state_file(name)
+    if path.stem == workspace_db.CANVAS:
+        return workspace_db.replace_canvases(value, expected_revision)
     with _lock_for(f"state:{path.name}"):
+        if expected_revision is not None or path.stem in {"asset_store", "gallery_store"}:
+            try:
+                revision = hashlib.sha256(path.read_text(encoding="utf-8").encode()).hexdigest()
+            except FileNotFoundError:
+                revision = ""
+            if revision != expected_revision:
+                raise HTTPException(409, "工作区已有变化，已阻止覆盖。请刷新核对")
         try:
             parsed = json.loads(value)
-        except Exception:
+        except ValueError:
             parsed = {"__raw__": value}
-        _write_json_atomic(path, parsed)
-    return {"saved": True}
+        field = {"asset_store": "assets", "gallery_store": "items"}.get(path.stem)
+        if field and (not isinstance(parsed, dict) or not isinstance(parsed.get("state"), dict) or not isinstance(parsed["state"].get(field), list)):
+            raise HTTPException(422, "工作区状态不完整，已取消写入")
+        raw = workspace_db.encode(parsed)
+        _write_bytes_atomic(path, raw.encode())
+        return {"saved": True, "revision": hashlib.sha256(raw.encode()).hexdigest()}
 
 
 def remove_state(name: str) -> dict[str, object]:
     path = _state_file(name)
+    if path.stem in {workspace_db.CANVAS, *workspace_db.HISTORY}:
+        raise HTTPException(409, "请按项目或记录操作")
     with _lock_for(f"state:{path.name}"):
         path.unlink(missing_ok=True)
     return {"removed": True}
 
 
 def _kv_file(store: str) -> Path:
-    return STATE_DIR / f"{_safe_state_name(store)}.json"
+    key = _safe_state_name(store)
+    if key.lower() in {workspace_db.CANVAS, *workspace_db.HISTORY, "asset_store", "gallery_store"}:
+        raise HTTPException(409, "请使用工作区专用接口")
+    return STATE_DIR / f"{key}.json"
 
 
 def _read_kv_items(path: Path) -> dict[str, object]:
-    data = _read_json(path, {})
-    items = data.get("items") if isinstance(data, dict) else None
-    return dict(items) if isinstance(items, dict) else {}
+    data = _read_json(path, {"items": {}})
+    if not isinstance(data, dict) or not isinstance(data.get("items"), dict):
+        raise HTTPException(503, "本地记录格式异常，已暂停操作")
+    return data["items"]
 
 
 def kv_get_all(store: str) -> dict[str, object]:
+    if store in workspace_db.HISTORY:
+        return workspace_db.history_all(store)
     path = _kv_file(store)
     with _lock_for(f"kv:{path.name}"):
         return {"items": _read_kv_items(path)}
 
 
 def kv_get_item(store: str, key: str) -> dict[str, object]:
+    if store in workspace_db.HISTORY:
+        return workspace_db.history_item(store, key)
     path = _kv_file(store)
     with _lock_for(f"kv:{path.name}"):
         items = _read_kv_items(path)
@@ -432,7 +485,9 @@ def kv_get_item(store: str, key: str) -> dict[str, object]:
         return {"exists": True, "value": items[key]}
 
 
-def kv_set_item(store: str, key: str, value: object) -> dict[str, object]:
+def kv_set_item(store: str, key: str, value: object, expected_revision: str | None = None) -> dict[str, object]:
+    if store in workspace_db.HISTORY:
+        return workspace_db.save_history(store, key, value, expected_revision)
     path = _kv_file(store)
     with _lock_for(f"kv:{path.name}"):
         items = _read_kv_items(path)
@@ -442,6 +497,9 @@ def kv_set_item(store: str, key: str, value: object) -> dict[str, object]:
 
 
 def kv_remove_items(store: str, keys: list[str]) -> dict[str, object]:
+    if store in workspace_db.HISTORY:
+        _protected_history_keys()
+        return workspace_db.remove_history(store, keys)
     path = _kv_file(store)
     with _lock_for(f"kv:{path.name}"):
         items = _read_kv_items(path)
@@ -456,13 +514,17 @@ def kv_remove_items(store: str, keys: list[str]) -> dict[str, object]:
 
 
 def kv_clear(store: str) -> dict[str, object]:
+    if store in workspace_db.HISTORY:
+        raise HTTPException(409, "请按生成记录操作")
     path = _kv_file(store)
     with _lock_for(f"kv:{path.name}"):
         _write_json_atomic(path, {"items": {}})
     return {"cleared": True}
 
 
-def kv_replace(store: str, items: dict[str, object]) -> dict[str, object]:
+def kv_replace(store: str, items: dict[str, object], expected_revision: str | None = None) -> dict[str, object]:
+    if store in workspace_db.HISTORY:
+        return workspace_db.replace_history(store, items, expected_revision)
     path = _kv_file(store)
     with _lock_for(f"kv:{path.name}"):
         _write_json_atomic(path, {"items": dict(items)})
@@ -486,10 +548,10 @@ def _state_file_has_data(path: Path) -> bool:
 
 
 def workspace_status() -> dict[str, object]:
-    has_state = STATE_DIR.is_dir() and any(
+    has_state = workspace_db.has_data() or (STATE_DIR.is_dir() and any(
         path.is_file() and path.suffix == ".json" and path != META_FILE and not path.name.startswith(".") and _state_file_has_data(path)
-        for path in STATE_DIR.iterdir()
-    )
+        for path in STATE_DIR.iterdir() if path.stem not in {workspace_db.CANVAS, *workspace_db.HISTORY}
+    ))
     has_media = any(
         folder.is_dir() and any(path.is_file() and not path.name.startswith(".") for path in folder.iterdir())
         for folder in (IMAGES_DIR, VIDEOS_DIR, AUDIO_DIR, FILES_DIR)
@@ -516,6 +578,7 @@ def workspace_usage() -> dict[str, object]:
         ("audio", "音频文件", AUDIO_DIR),
         ("files", "其他媒体", FILES_DIR),
         ("state", "画布与记录数据", STATE_DIR),
+        ("recycle", "暂存的未引用媒体", RECYCLE_DIR),
     ]
     stores = []
     total_bytes = 0
@@ -523,7 +586,7 @@ def workspace_usage() -> dict[str, object]:
         records = 0
         size = 0
         if folder.is_dir():
-            for path in folder.iterdir():
+            for path in (folder.rglob("*") if folder == RECYCLE_DIR else folder.iterdir()):
                 if path.is_file() and not path.name.startswith(".") and path != META_FILE:
                     records += 1
                     size += path.stat().st_size

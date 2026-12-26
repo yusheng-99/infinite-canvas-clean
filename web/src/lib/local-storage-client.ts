@@ -1,5 +1,7 @@
 "use client";
 
+import { nanoid } from "nanoid";
+
 export const WORKSPACE_STORAGE_BASE = "/api/internal/storage";
 const LEGACY_DB_NAME = "infinite-canvas";
 const MEDIA_CONCURRENCY = 4;
@@ -7,7 +9,7 @@ const MISSING_BATCH_SIZE = 1000;
 const MAX_MEDIA_UPLOAD_ATTEMPTS = 3;
 const KV_STORES = ["image_generation_logs", "video_generation_logs", "image_request_logs", "builtin_task_references", "prompt_cache"] as const;
 const ALL_LEGACY_STORES = ["app_state", "image_files", "media_files", ...KV_STORES] as const;
-const MEDIA_KEY_PATTERN = /^(?:image|video|audio|file|video-reference|audio-reference):/;
+const MEDIA_KEY_PATTERN = /^(?:image|video|audio|file|video-reference|audio-reference):[\w.:-]+$/;
 
 const writeQueues = new Map<string, Promise<unknown>>();
 let migrationPromise: Promise<void> | null = null;
@@ -77,7 +79,7 @@ export function enqueueLocalWrite<T>(queueKey: string, task: () => Promise<T>): 
         if (writeQueues.get(queueKey) === settled) writeQueues.delete(queueKey);
     });
     writeQueues.set(queueKey, settled);
-    return next;
+    return settled;
 }
 
 export async function waitPendingLocalWrite(queueKey: string): Promise<void> {
@@ -85,7 +87,12 @@ export async function waitPendingLocalWrite(queueKey: string): Promise<void> {
     if (pending) await pending.catch(() => undefined);
 }
 
-async function storageJson<T>(path: string, options: RequestInit = {}): Promise<T> {
+export class StorageError extends Error {
+    readonly status: number;
+    constructor(message: string, status: number) { super(message); this.status = status; }
+}
+
+export async function storageJson<T>(path: string, options: RequestInit = {}): Promise<T> {
     const response = await fetch(`${WORKSPACE_STORAGE_BASE}${path}`, {
         ...options,
         credentials: "same-origin",
@@ -95,9 +102,9 @@ async function storageJson<T>(path: string, options: RequestInit = {}): Promise<
         },
     });
     const payload = await response.json().catch(() => null);
-    if (!response.ok) {
+    if (!response.ok || !payload || typeof payload !== "object" || payload.error) {
         const message = payload?.error?.message || payload?.detail || `本地存储请求失败：${response.status}`;
-        throw new Error(message);
+        throw new StorageError(message, response.status);
     }
     return payload as T;
 }
@@ -120,16 +127,32 @@ export async function cleanupWorkspaceMedia(kind: "image" | "media", keepKeys: I
     await storageJson("/media/cleanup", { method: "POST", body: JSON.stringify({ kind, keep_keys: [...new Set(keepKeys)].filter(Boolean) }) });
 }
 
-export async function getWorkspaceStateItem(name: string): Promise<string | null> {
+export async function getWorkspaceStateSnapshot(name: string, withRevision = false) {
     await ensureWorkspaceMigrated();
     await waitPendingLocalWrite(`state:${name}`);
-    const result = await storageJson<{ exists: boolean; value: string | null }>(`/state/${encodeURIComponent(name)}`);
-    return result.exists ? result.value : null;
+    return storageJson<{ exists: boolean; value: string | null; revision?: string }>(`/state/${encodeURIComponent(name)}${withRevision ? "?with_revision=true" : ""}`, { cache: "no-store" });
 }
 
-export function setWorkspaceStateItem(name: string, value: string): Promise<void> {
+const revisions = new Map<string, string>();
+
+export async function getWorkspaceStateItem(name: string): Promise<string | null> {
+    const result = await getWorkspaceStateSnapshot(name, true);
+    if (typeof result.exists !== "boolean" || typeof result.revision !== "string" || (result.exists && typeof result.value !== "string")) {
+        throw new Error("工作区状态不完整，已暂停保存");
+    }
+    revisions.set(name, result.revision);
+    return result.value;
+}
+
+export function setWorkspaceStateItem(name: string, value: string, expectedRevision?: string): Promise<void> {
     return enqueueLocalWrite(`state:${name}`, async () => {
-        await storageJson(`/state/${encodeURIComponent(name)}`, { method: "POST", body: JSON.stringify({ value }) });
+        const revision = expectedRevision ?? revisions.get(name);
+        if (revision === undefined) throw new Error("工作区尚未完成读取，未写入数据");
+        const result = await storageJson<{ saved: boolean; revision: string }>(`/state/${encodeURIComponent(name)}`, {
+            method: "POST", body: JSON.stringify({ value, expected_revision: revision }),
+        });
+        if (result.saved !== true || !result.revision) throw new Error("无法确认工作区是否已保存");
+        revisions.set(name, result.revision);
     });
 }
 
@@ -139,9 +162,51 @@ export function removeWorkspaceStateItem(name: string): Promise<void> {
     });
 }
 
+export type HistoryStore = "image_generation_logs" | "video_generation_logs";
+
+async function withHistoryWrite<T>(store: string, write: () => Promise<T>): Promise<T> {
+    if ((store === "image_generation_logs" || store === "video_generation_logs") && typeof navigator !== "undefined" && navigator.locks) {
+        return await navigator.locks.request(`infinite-canvas:${store}`, write);
+    }
+    return write();
+}
+
+// 付费请求前先抢占这次操作的版本。避免旧标签重复提交、过期结果回写或复活已删记录。
+export function writeGenerationLog(store: HistoryStore, log: { id: string; revision?: string }, expected: string | null | undefined) {
+    return enqueueLocalWrite(`kv:${store}`, () => withHistoryWrite(store, async () => {
+        const result = await storageJson<{ saved: boolean }>(`/kv/${store}/set`, { method: "POST", body: JSON.stringify({ key: log.id, value: log, expected_revision: expected === null ? undefined : expected ?? "" }) });
+        if (result?.saved !== true) throw new Error("未能保存生成记录");
+    }));
+}
+
+async function checkHistoryStorage() {
+    await ensureWorkspaceMigrated();
+    const status = await storageJson<{ migrated: boolean }>("/status", { cache: "no-store" });
+    if (status?.migrated !== true || migrationProgress.active || migrationProgress.phase === "error") {
+        throw new Error("工作区迁移尚未完成，请稍后再试");
+    }
+}
+
+export async function generationMediaAvailable(keys: string[]) {
+    if (!keys.length) return true;
+    await checkHistoryStorage();
+    const result = await storageJson<{ missing: string[] }>("/media/missing", { method: "POST", body: JSON.stringify({ keys }) });
+    return Array.isArray(result?.missing) && result.missing.length === 0;
+}
+
+export async function removeGenerationLogs(store: HistoryStore, ids: string[]) {
+    if (!ids.length) return;
+    await checkHistoryStorage();
+    return enqueueLocalWrite(`kv:${store}`, () => withHistoryWrite(store, async () => {
+        const result = await storageJson<{ removed: boolean }>(`/kv/${store}/remove`, { method: "POST", body: JSON.stringify({ keys: ids }) });
+        if (!result.removed) throw new Error("无法确认记录已删除，请刷新后再试");
+    }));
+}
+
 export function createLocalKvStore(storeName: string) {
     const queueKey = `kv:${storeName}`;
     const encodedStore = encodeURIComponent(storeName);
+    let revision: string | undefined;
     return {
         async getItem<T>(key: string): Promise<T | null> {
             await ensureWorkspaceMigrated();
@@ -150,10 +215,10 @@ export function createLocalKvStore(storeName: string) {
             return result.exists ? result.value : null;
         },
         setItem<T>(key: string, value: T): Promise<T> {
-            return enqueueLocalWrite(queueKey, async () => {
+            return enqueueLocalWrite(queueKey, () => withHistoryWrite(storeName, async () => {
                 await storageJson(`/kv/${encodedStore}/set`, { method: "POST", body: JSON.stringify({ key, value }) });
                 return value;
-            });
+            }));
         },
         removeItem(key: string): Promise<void> {
             return enqueueLocalWrite(queueKey, async () => {
@@ -168,9 +233,11 @@ export function createLocalKvStore(storeName: string) {
         async iterate<T, U>(callback: (value: T, key: string, iterationNumber: number) => U): Promise<U | undefined> {
             await ensureWorkspaceMigrated();
             await waitPendingLocalWrite(queueKey);
-            const result = await storageJson<{ items: Record<string, T> }>(`/kv/${encodedStore}`);
+            const result = await storageJson<{ items: Record<string, T>; revision?: string }>(`/kv/${encodedStore}`);
+            revision = result.revision;
+            if (!result.items || Array.isArray(result.items) || typeof result.items !== "object") throw new Error("本地记录格式异常");
             let index = 1;
-            for (const [key, value] of Object.entries(result.items || {})) {
+            for (const [key, value] of Object.entries(result.items)) {
                 const output = callback(value, key, index++);
                 if (output !== undefined) return output;
             }
@@ -178,7 +245,7 @@ export function createLocalKvStore(storeName: string) {
         },
         replaceAll<T>(items: Record<string, T>): Promise<void> {
             return enqueueLocalWrite(queueKey, async () => {
-                await storageJson(`/kv/${encodedStore}/replace`, { method: "POST", body: JSON.stringify({ items }) });
+                await storageJson(`/kv/${encodedStore}/replace`, { method: "POST", body: JSON.stringify({ items, expected_revision: revision }) });
             });
         },
     };
@@ -187,7 +254,11 @@ export function createLocalKvStore(storeName: string) {
 export function ensureWorkspaceMigrated(): Promise<void> {
     if (typeof window === "undefined") return Promise.resolve();
     if (!migrationPromise) {
-        migrationPromise = runInitialMigration().catch(() => undefined);
+        migrationPromise = runInitialMigration().catch((error) => {
+            setMigrationProgress({ active: false, phase: "error", error: error instanceof Error ? error.message : "工作区加载失败" });
+            migrationPromise = null;
+            throw error;
+        });
     }
     return migrationPromise;
 }
@@ -204,12 +275,12 @@ async function markMigrationStatus(migrated: boolean, stateMigrated = true): Pro
     await storageJson("/migrated", {
         method: "POST",
         body: JSON.stringify({ migrated, state_migrated: stateMigrated }),
-    }).catch(() => undefined);
+    });
 }
 
 async function runInitialMigration(): Promise<void> {
-    const status = await storageJson<{ has_data: boolean; migrated: boolean; state_migrated?: boolean }>("/status").catch(() => null);
-    if (!status || status.migrated) return;
+    const status = await storageJson<{ has_data: boolean; migrated: boolean; state_migrated?: boolean }>("/status");
+    if (status.migrated) return;
     const db = await openExistingLegacyDb();
     if (!db) {
         await markMigrationStatus(true, true);
@@ -375,7 +446,7 @@ async function migrateLegacyJsonAndCollectMedia(db: IDBDatabase, { mergeOnly, sk
         }
         if (skipStateWrite) continue;
         if (!mergeOnly) {
-            await storageJson(`/state/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify({ value: text }) });
+            await storageJson(`/state/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify({ value: text, expected_revision: "" }) });
         } else {
             await mergeStateEntry(key, text);
         }
@@ -391,12 +462,12 @@ async function migrateLegacyJsonAndCollectMedia(db: IDBDatabase, { mergeOnly, sk
         }
         if (skipStateWrite) continue;
         if (!mergeOnly) {
-            await storageJson(`/kv/${encodeURIComponent(storeName)}/replace`, { method: "POST", body: JSON.stringify({ items: incoming }) });
+            await storageJson(`/kv/${encodeURIComponent(storeName)}/replace`, { method: "POST", body: JSON.stringify({ items: incoming, expected_revision: "" }) });
         } else {
-            const current = await storageJson<{ items: Record<string, unknown> }>(`/kv/${encodeURIComponent(storeName)}`);
+            const current = await storageJson<{ items: Record<string, unknown>; revision?: string }>(`/kv/${encodeURIComponent(storeName)}`);
             await storageJson(`/kv/${encodeURIComponent(storeName)}/replace`, {
                 method: "POST",
-                body: JSON.stringify({ items: { ...incoming, ...(current.items || {}) } }),
+                body: JSON.stringify({ items: { ...incoming, ...(current.items || {}) }, expected_revision: current.revision }),
             });
         }
         recordCount += entries.length;
@@ -461,28 +532,29 @@ async function uploadMissingMediaTargets(db: IDBDatabase, targets: Array<{ store
     return { uploaded, failed, error: firstError };
 }
 
-function collectReferencedMediaKeys(value: unknown, keys: Set<string>) {
+export function collectReferencedMediaKeys(value: unknown, keys = new Set<string>(), reference = false): Set<string> {
     if (typeof value === "string") {
-        if (MEDIA_KEY_PATTERN.test(value)) keys.add(value);
-        return;
+        const local = value.match(/^\/api\/internal\/storage\/(?:media|thumbnail)\/([^?#]+)/);
+        if (local) keys.add(decodeURIComponent(local[1]));
+        else if (reference && MEDIA_KEY_PATTERN.test(value)) keys.add(value);
+        return keys;
     }
-    if (!value || typeof value !== "object") return;
+    if (!value || typeof value !== "object") return keys;
     if ("storageKey" in value && typeof value.storageKey === "string" && value.storageKey) {
         keys.add(value.storageKey);
     }
-    for (const item of Object.values(value)) {
-        if (Array.isArray(item)) {
-            for (const child of item) collectReferencedMediaKeys(child, keys);
-        } else {
-            collectReferencedMediaKeys(item, keys);
-        }
+    if (Array.isArray(value)) {
+        for (const child of value) collectReferencedMediaKeys(child, keys, reference);
+    } else {
+        for (const [name, child] of Object.entries(value)) collectReferencedMediaKeys(child, keys, name === "references");
     }
+    return keys;
 }
 
 async function mergeStateEntry(key: string, incomingRaw: string) {
-    const existingResult = await storageJson<{ exists: boolean; value: string | null }>(`/state/${encodeURIComponent(key)}`);
+    const existingResult = await storageJson<{ exists: boolean; value: string | null; revision: string }>(`/state/${encodeURIComponent(key)}?with_revision=true`);
     if (!existingResult.exists || !existingResult.value) {
-        await storageJson(`/state/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify({ value: incomingRaw }) });
+        await storageJson(`/state/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify({ value: incomingRaw, expected_revision: existingResult.revision }) });
         return;
     }
     try {
@@ -491,31 +563,34 @@ async function mergeStateEntry(key: string, incomingRaw: string) {
         const cs = current.state || {};
         const is = incoming.state || {};
         if (key === "infinite-canvas:canvas_store") {
-            const projects = mergeById((cs.projects as Array<Record<string, unknown>>) || [], (is.projects as Array<Record<string, unknown>>) || [], "updatedAt");
-            const deleted = mergeById((cs.deletedProjects as Array<Record<string, unknown>>) || [], (is.deletedProjects as Array<Record<string, unknown>>) || [], "deletedAt");
+            const { mergeCanvasData } = await import("@/services/app-sync");
+            const { projects, deleted } = mergeCanvasData(
+                { projects: cs.projects || [], deleted: cs.deletedProjects || [] } as Parameters<typeof mergeCanvasData>[0],
+                { projects: is.projects || [], deleted: is.deletedProjects || [] } as Parameters<typeof mergeCanvasData>[0],
+            );
             const merged = JSON.stringify({ ...current, state: { ...cs, projects, deletedProjects: deleted } });
-            await storageJson(`/state/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify({ value: merged }) });
+            await storageJson(`/state/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify({ value: merged, expected_revision: existingResult.revision }) });
             return;
         }
         if (key === "infinite-canvas:asset_store") {
             const assets = mergeById((cs.assets as Array<Record<string, unknown>>) || [], (is.assets as Array<Record<string, unknown>>) || [], "updatedAt");
             const merged = JSON.stringify({ ...current, state: { ...cs, assets } });
-            await storageJson(`/state/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify({ value: merged }) });
+            await storageJson(`/state/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify({ value: merged, expected_revision: existingResult.revision }) });
             return;
         }
         if (key === "infinite-canvas:gallery_store") {
             const items = mergeById((cs.items as Array<Record<string, unknown>>) || [], (is.items as Array<Record<string, unknown>>) || [], "createdAt");
             const merged = JSON.stringify({ ...current, state: { ...cs, items } });
-            await storageJson(`/state/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify({ value: merged }) });
+            await storageJson(`/state/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify({ value: merged, expected_revision: existingResult.revision }) });
             return;
         }
         if (key === "infinite-canvas:prompt_store") {
             const favorites = Array.from(new Set([...((cs.favorites as string[]) || []), ...((is.favorites as string[]) || [])]));
             const merged = JSON.stringify({ ...current, state: { ...cs, favorites } });
-            await storageJson(`/state/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify({ value: merged }) });
+            await storageJson(`/state/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify({ value: merged, expected_revision: existingResult.revision }) });
         }
-    } catch {
-        // Keep existing local disk state when merge fails.
+    } catch (error) {
+        throw new Error("本地数据合并失败，未标记迁移完成", { cause: error });
     }
 }
 
